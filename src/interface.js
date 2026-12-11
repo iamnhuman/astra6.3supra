@@ -9,6 +9,8 @@ const $ = selector=>document.querySelector(selector)
 const keys = [
   ['Тяга и торможение','W','S'],['Поворот','A','D'],['Нос вверх или вниз','↑','↓'],
   ['Крен','Q','E'],['Форсаж','Shift'],['Автоспуск в атмосферу','B'],['Стабилизация','Пробел'],['Смена камеры','C'],
+  ['Supra A70, A80, A90','1','2','3'],
+  ['Боевой режим','G'],['Огонь','L'],
   ['Обзор','Мышь'],['Масштаб','Колесо'],['Звук','M'],['Интерфейс','H'],
   ['Сброс полёта','R'],['Пауза','P'],['Подсказки','?'],
 ]
@@ -31,7 +33,7 @@ function addButton(container,title,click) {
 }
 
 export class Interface {
-  constructor({surface,rig,vehicle,space,flight,setQuality}) {
+  constructor({surface,rig,garage,space,flight,battle,setQuality,redraw}) {
     this.hud = new HUD()
     this.audio = new FlightAudio()
     this.paused = false
@@ -47,7 +49,7 @@ export class Interface {
       $('#camera').setAttribute('aria-expanded','false')
     }
     const camera = i=>{
-      if(flight.entering) return
+      if(flight.entering || battle.active) return
       rig.select(i)
       mark(menu,i)
       closeCameras()
@@ -87,9 +89,19 @@ export class Interface {
     $('#full').onclick = full
     $('#sound').onclick = sound
 
+    const models = $('#models')
+    const buttons = Array.from(models.children)
+    const status = $('#modelStatus')
+    const currentCar = $('#currentCar')
     const pause = page=>{
       closeCameras()
-      $('#dive').hidden=flight.entering
+      $('#dive').hidden=flight.entering || battle.active
+      $('#combatMode').hidden=flight.entering || flight.diving
+      $('#combatMode span').textContent=battle.armed?'Выключить боевой режим':'Включить боевой режим'
+      for (const button of buttons) button.disabled=flight.entering || battle.active
+      if (flight.entering) status.textContent='После возврата на орбиту'
+      else if (battle.active) status.textContent='После выстрела'
+      else if (!models.querySelector('[aria-busy]')) status.textContent=currentCar.textContent
       $('#dive span').textContent=flight.diving?'Отменить спуск':'Войти в атмосферу'
       this.input.clear()
       this.paused = true
@@ -133,25 +145,108 @@ export class Interface {
       mark(menu,0)
     }
     const reset = ()=>{
+      battle.reset()
       flight.reset()
       this.resetView()
       resume()
     }
     $('#reset').onclick=reset
     const dive = ()=>{
-      if (flight.entering) return
+      if (flight.entering || battle.active) return
+      battle.armed=false
       flight.toggleDive()
       resume()
       if (!flight.diving && !this.hidden) this.message('Автоспуск отключён')
     }
     $('#dive').onclick=dive
     this.entryView = ()=>{
+      battle.armed=false
       closeCameras()
       rig.select(0)
       mark(menu,0)
     }
+    const mode = $('#battle'), trigger = $('#fire'), phase = $('#phase')
+    const combatHud = $('#weapon'), hud = $('#hud')
+    let cockpitBeforeShot = false, lastBattleState = ''
+    const toggleBattle = ()=>{
+      if (flight.entering || flight.diving) return
+      closeCameras()
+      battle.armed = !battle.armed
+      if (!battle.armed) battle.reset()
+      this.updateBattle()
+      redraw()
+    }
+    const fire = ()=>{
+      if (!battle.armed) {
+        if (!flight.entering && !flight.diving) this.message('Сначала включите боевой режим · G')
+        return
+      }
+      if (battle.active || flight.entering || flight.diving) return
+      this.input.clear()
+      closeCameras()
+      cockpitBeforeShot = rig.cockpit
+      if (rig.cockpit) {
+        rig.select(1,true)
+        mark(menu,1)
+      }
+      battle.fire()
+      this.updateBattle()
+    }
+    this.updateBattle = ()=>{
+      const {time,armed,active} = battle
+      const label = time<0?'':time<.85?'Заряд':time<1.2?'Выстрел':time<2.9?'Разлом':
+        time<7.77?'Разрушение Земли':'Возврат на орбиту'
+      const state = label+' '+armed+' '+flight.entering+' '+flight.diving+' '+battle.returning
+      if (state===lastBattleState) return
+      lastBattleState=state
+      if (cockpitBeforeShot && (battle.returning || !active)) {
+        cockpitBeforeShot=false
+        if (rig.index===1) {
+          rig.select(3,true)
+          mark(menu,3)
+        }
+      }
+      if (label!==phase.textContent) phase.textContent=label
+      mode.disabled=flight.entering || flight.diving
+      if (mode.getAttribute('aria-pressed')!==String(armed)) mode.setAttribute('aria-pressed',String(armed))
+      combatHud.hidden=!armed
+      trigger.hidden=active
+      phase.hidden=!active
+      hud.classList.toggle('firing',active)
+      this.cameraButton.disabled=active || flight.entering
+    }
+    mode.onclick=toggleBattle
+    trigger.onclick=fire
+    $('#combatMode').onclick=()=>{toggleBattle();resume()}
+    const chooseCar = async (index,fromPanel=false)=>{
+      if (flight.entering || battle.active) return
+      const button = buttons[index]
+      const {model,name} = button.dataset
+      for (const other of buttons) other.removeAttribute('aria-busy')
+      button.setAttribute('aria-busy','true')
+      if (!garage.cars.has(model) && model==='a90') {
+        status.textContent='Загрузка GR Supra…'
+        if (!this.paused) this.message(status.textContent)
+      }
+      try {
+        if (!await garage.select(model)) return
+        mark(models,index)
+        currentCar.textContent=status.textContent=name
+        redraw()
+        if (fromPanel && this.paused && !$('#options').hidden) resume()
+        if (!this.paused && !this.hidden) this.message(name)
+      } catch (error) {
+        console.error(error)
+        status.textContent='Ошибка загрузки. Выберите ещё раз'
+        if (!this.paused) this.message(status.textContent)
+      } finally {
+        button.removeAttribute('aria-busy')
+      }
+    }
+    buttons.forEach((button,index)=>button.onclick=()=>chooseCar(index,true))
+    mark(models,1)
     const paint = i=>{
-      vehicle.paint(i)
+      garage.current.vehicle.paint(i)
       mark($('#paints'),i)
       $('#paintName').textContent=paints[i][0]
     }
@@ -187,6 +282,9 @@ export class Interface {
       if(!menu.hidden && code==='Escape') return closeCameras()
       closeCameras()
       switch(code) {
+        case 'KeyG': toggleBattle(); break
+        case 'KeyL': fire(); break
+        case 'Digit1': case 'Digit2': case 'Digit3': chooseCar(Number(code.at(-1))-1); break
         case 'KeyC': camera((rig.index+1)%shots.length); break
         case 'KeyM': sound(); break
         case 'KeyF': full(); break
@@ -207,7 +305,6 @@ export class Interface {
     const approach = flight.diving || (flight.altitude < ENTRY_ALTITUDE+40 && flight.velocity.y < -.05)
     const active = flight.entering || approach
     if (this.entry.hidden === active) this.entry.hidden = !active
-    if (this.cameraButton.disabled !== flight.entering) this.cameraButton.disabled = flight.entering
     if (!active) return
     const stage = flight.breakup >= 1 ? 'end' : flight.burnTime >= BREAKUP_START ? 'breakup'
       : flight.entering ? 'heat' : 'approach'

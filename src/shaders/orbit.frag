@@ -1,10 +1,15 @@
+#ifndef FRACTURE
 varying vec2 vUv;
+#endif
+uniform float splitTime, splitSeed;
 uniform sampler2D daylight, cityLights, terrain, clouds, oceans, milkyWay, lunar;
 uniform mat3 skyBasis, earthBasis, celestialBasis;
 uniform vec2 extent;
 uniform vec3 sun, moon;
 uniform float heightKm, clockTime, cloudPhase;
-uniform bool probe;
+uniform bool probe, fineDetail;
+uniform sampler2D regionDay, regionNight;
+uniform vec2 regionSW, regionMix;
 
 const float PI2 = 6.28318530718;
 const float EARTH = 6371.0;
@@ -58,67 +63,138 @@ vec3 space(vec3 ray, float sunAngle) {
     return sky;
 }
 
-// Diffuse shell with a second intersection for cloud shadows and parallax.
-float cloud(vec2 st) {
-    float c = texture2D(clouds,st).r;
-    float detail = texture2D(clouds,st*vec2(7.,5.) + vec2(.34,-.12)).r;
-    float wisps = texture2D(clouds,st.yx*vec2(14.,29.)).r;
-    c += c*(1.-c)*((detail-.31)*.82+(wisps-.32)*.42);
-    return smoothstep(.045,.90,c);
+// Thin cloud filaments and low cumulus occupy different shells. The same
+// coordinates are projected along the light direction onto the surface.
+vec2 shellUv(vec3 ray, float h, float inner, float km) {
+    float r = 1.+km/EARTH;
+    float t = -h*ray.y - sqrt(max(0.,inner+(r-1.)*(r+1.)));
+    return sphereUv(earthBasis*((vec3(0.,h,0.)+ray*t)/r));
 }
-vec3 planet(vec3 ray, float h, float inner, float sunAngle) {
-    vec3 p = vec3(0.,h,0.) + ray * (-h*ray.y - sqrt(max(0.,inner)));
-    vec3 n = normalize(p);
+float cloudBank(vec2 st) {
+    float c = texture2D(clouds,st,-.32).r;
+    float billow = texture2D(clouds,st*vec2(9.,7.)+vec2(.34,-.12)).r;
+    float wisps = texture2D(clouds,st.yx*vec2(19.,41.)).r;
+    c += c*(1.-c)*((billow-.32)*1.05+(wisps-.32)*.73);
+    return smoothstep(.058,.9,c);
+}
+
+// Individual pools of amber light sit inside the satellite radiance mask.
+// Integrate the subpixel street pattern back into the mean at the horizon.
+vec3 cities(vec3 rgb, vec2 uv, float regional, float water) {
+    float power = max(0.,rgb.r-.42*rgb.b-.003);
+    float radiance = max(0.,power-.003);
+    vec2 km = (uv-.5)*vec2(40030.,20015.);
+    vec2 tile = mat2(.887,.462,-.462,.887)*km*.38;
+    float footprint = max(length(dFdx(tile)),length(dFdy(tile)));
+    float nearby = 1.-smoothstep(.18,.85,footprint);
+    vec2 block = tile + .23*sin(tile.yx*.9) + .37*sin(tile.yx*.23);
+    float points = pinlights(block,.82);
+    vec2 street = abs(fract(block)-.5);
+    float road = 1.-smoothstep(.016,.09+.19*min(footprint,1.),min(street.x,street.y));
+    float network = .32 + .48*hash(floor(block)) + road*.89 + 10.*points;
+    float intensity = mix(1.,network,nearby);
+    vec3 tint = mix(vec3(1.,.32,.065),vec3(1.,.73,.41),smoothstep(.048,.65,power));
+    // The VIIRS composite already resolves bright coastal cities.
+    float coast = mix(1.-.91*water,1.,regional);
+    return tint * intensity * coast * (radiance*2.34+.067*sqrt(radiance));
+}
+
+vec3 planetAt(vec3 n, vec3 ray, float h, float inner, float sunAngle) {
     vec3 local = earthBasis*n;
     vec2 uv = sphereUv(local);
-    float face = max(.0,-dot(ray,n));
-    float horizon = pow(max(0.,1.-face),4.);
+    float face = clamp(-dot(ray,n),0.,1.);
+    float horizon = pow(1.-face,4.);
     vec3 light = normalize(sun + vec3(.0,.315,.0));
     float noon = dot(n,light);
     float day = smoothstep(-.095,.13,noon);
-    vec3 land = texture2D(daylight,uv).rgb;
-    float water = texture2D(oceans,uv).r;
-    vec3 city = texture2D(cityLights,uv).rgb;
-    vec3 east = normalize(vec3(local.z,0.,-local.x));
+
+    // The local maps fade into the globe over a narrow border on each side.
+    vec2 detailUV = ((uv-.5)*vec2(360.,180.)-regionSW)/vec2(32.,24.);
+    vec2 edge = min(detailUV,1.-detailUV);
+    vec2 weight = regionMix*smoothstep(.0,.083,min(edge.x,edge.y));
+    vec3 land = texture2D(daylight,uv,-.28).rgb;
+    float water = texture2D(oceans,uv,-.36).r;
+    vec3 city = texture2D(cityLights,uv,-.42).rgb;
+    if (regionMix.x > 0.) {
+        vec3 rgb = texture2D(regionDay,detailUV,-.32).rgb;
+        float coast = max(rgb.g,rgb.r)-rgb.b*.44;
+        float solid = smoothstep(.0008,.007,coast);
+        water = mix(water,1.-solid,weight.x);
+        // Blue Marble's shaded relief has much darker open water and forests.
+        vec3 terrainColor = rgb*vec3(1.22,1.32,1.14)+vec3(.005,.009,.006);
+        land = mix(land,terrainColor,weight.x*solid);
+    }
+    if (regionMix.y > 0.) city = mix(city,texture2D(regionNight,detailUV,-.4).rgb,weight.y);
+    water *= 1.-smoothstep(.46,.82,min(land.r,land.g));
+    vec3 east = normalize(vec3(local.z,0.,-local.x)+vec3(1.e-7,0.,0.));
     vec2 slope = (texture2D(terrain,uv).xy - 128./255.)*2.;
-    vec3 rocky = normalize(local+3.*(slope.x*east + slope.y*cross(local,east)));
-    // Deep water with a broad sun path and a sharper Fresnel highlight.
-    float glimmer = max(0.,dot(reflect(ray,n),light));
-    float sparkle = texture2D(clouds,uv*16.).r;
-    float glint = pow(glimmer,110.)*.41 + pow(glimmer,780.)*(.7+sparkle);
-    vec3 sea = land*vec3(.22,.60,1.05) + vec3(.001,.008,.04);
-    vec3 albedo = mix(land*vec3(.7,.86,.93),sea,water);
+    vec3 rocky = normalize(local+3.5*(slope.x*east + slope.y*cross(local,east)));
     float incidence = clamp(dot(rocky,earthBasis*light),.0,1.);
-    float brightness = .21+1.17*sqrt(incidence);
-    vec3 surface = albedo*brightness + solar*glint*water;
-    float d = sqrt(max(0.,inner+.0023));
-    vec3 cloudNormal = normalize(vec3(0.,h,0.)+ray*(-h*ray.y-d));
+
+    // Narrow shelves trace the shore. Long wave fronts break up the sun path.
+    float deep = texture2D(oceans,uv,2.9).r;
+    float shelf = smoothstep(.01,.75,1.-deep);
+    vec2 swellUV = uv*vec2(12.,9.);
+    float swell = texture2D(clouds,swellUV).r;
+    float capillary = texture2D(clouds,uv.yx*vec2(49.,130.)+swell*.006).r;
+    vec3 sea = mix(vec3(.003,.021,.084),vec3(.009,.168,.218),shelf);
+    sea *= .82+.30*swell+.12*capillary;
+    float glimmer = clamp(dot(reflect(ray,n),light),0.,1.);
+    float glint = pow(glimmer,73.)*(.13+.31*swell)
+        + pow(glimmer,480.)*(.24+.65*capillary+1.15*swell);
+    vec3 albedo = mix(land*vec3(.82,.94,1.),sea,water);
+    float brightness = .235+1.15*sqrt(mix(incidence,max(noon,0.),water));
+    vec3 surface = albedo*brightness + solar*glint*water*(.6+.6*horizon);
+
     vec2 drift = vec2(cloudPhase+clockTime*.000004,0.);
-    vec2 cuv = sphereUv(earthBasis*cloudNormal)+drift;
-    float density = cloud(cuv);
-    // Nearby cloud tops catch light on the solar side, with fine self-shadowing.
-    vec2 lightStep = (sphereUv(earthBasis*normalize(cloudNormal+light*.0013))-sphereUv(earthBasis*cloudNormal));
-    float relief = density - cloud(cuv + lightStep);
-    vec2 shadowUv = sphereUv(earthBasis*normalize(n + light*(.00125/max(noon,.15)))) + drift;
-    surface *= 1.-.49*cloud(shadowUv);
-    vec3 skyLight = vec3(.13,.25,.47);
-    vec3 cloudColor = mix(skyLight,vec3(1.,.996,.99),sqrt(clamp(noon+.09,.0,1.)));
-    cloudColor *= .73+.53*density + clamp(relief,-.27,.36);
-    cloudColor *= mix(vec3(1.28,.69,.39),vec3(1.),smoothstep(0.,.29,noon));
-    surface = mix(surface,cloudColor,density*.985);
-    // Keep the night side in cool earthshine, with gold light below clouds.
-    vec3 dark = albedo*vec3(.012,.022,.055) + density*vec3(.003,.006,.015);
-    dark += max(vec3(0.),city-vec3(.008,.01,.023))*vec3(3.4,1.77,.54)*(1.-.72*density);
+    vec2 cuv = (splitTime >= 0. ? uv : shellUv(ray,h,inner,4.4))+drift;
+    float density = cloudBank(cuv);
+    vec3 sunLocal = earthBasis*light;
+    vec2 offset = vec2(dot(sunLocal,east)/max(.14,length(local.xz)),
+        2.*dot(sunLocal,cross(local,east)))/PI2;
+    // The slant of the solar ray controls both the shadow offset and the
+    // distance between a sunlit rim and the blue side of a cloud tower.
+    vec2 lightStep = offset*(6./EARTH);
+    vec2 shadowUV = uv+drift+lightStep/max(noon,.13);
+    float shadow = cloudBank(shadowUV);
+    float front = cloudBank(cuv+lightStep);
+    float relief = density-front;
+    float high = 0.;
+    if (fineDetail && !probe && splitTime < 0.) {
+        vec2 cirrusUV = shellUv(ray,h,inner,11.)+drift+vec2(clockTime*.000002,0.);
+        float veil = texture2D(clouds,cirrusUV).r;
+        float strands = texture2D(clouds,cirrusUV*vec2(12.,35.)+.012*veil).r;
+        high = smoothstep(.19,.83,veil)*(.09+.31*strands);
+        float crests = density-cloudBank(cuv+lightStep*.28);
+        relief += .72*crests;
+    }
+    vec3 scattered = vec3(.16,.31,.60);
+    vec3 cloudColor = mix(scattered,vec3(1.,.995,.978),sqrt(clamp(noon+.06,.0,1.)));
+    cloudColor *= clamp(.71+.49*density+.53*relief,.35,1.57);
+    cloudColor *= mix(vec3(1.82,.61,.29),vec3(1.),smoothstep(-.02,.26,noon));
+    surface *= 1.-.61*shadow;
+    surface = mix(surface,cloudColor,density*.978);
+    surface = mix(surface,vec3(.84,.92,1.05)*(.58+.5*day),high);
+    vec3 lights = cities(city,uv,weight.y,water);
+    vec3 dark = albedo*vec3(.018,.048,.10) + (density+.7*high)*vec3(.005,.011,.024);
+    dark += lights*(1.-.69*density)*(1.-high*.52);
     surface = mix(dark,surface,day);
-    // The long optical path at the limb scatters blue light across the disk.
-    float haze = exp(-face*5.6);
-    vec3 air = mix(vec3(.018,.155,.53), vec3(.40,.76,1.14),horizon);
+    // Scattering near the limb is stronger in blue. Keep mid-distance
+    // terrain and the thinner haze above the night side distinct.
+    float haze = exp(-face*6.8);
+    vec3 air = mix(vec3(.024,.19,.61),vec3(.48,.82,1.21),horizon);
     float dusk = exp(-abs(noon+.015)*15.);
-    air = mix(air,vec3(1.2,.31,.10),dusk);
-    surface = mix(surface,air*(.055+.98*day+.61*dusk),.87*haze);
+    air = mix(air,vec3(1.22,.32,.11),dusk);
+    surface = mix(surface,air*(.044+.98*day+.61*dusk),.85*haze);
     surface += vec3(.25,.60,1.)*horizon*(.02+.19*day);
     surface += solar * exp(-sunAngle*5.4)*(.17+.47*horizon)*day;
     return surface;
+}
+
+vec3 planet(vec3 ray, float h, float inner, float sunAngle) {
+    vec3 p = vec3(0.,h,0.) + ray * (-h*ray.y - sqrt(max(0.,inner)));
+    vec3 n = normalize(p);
+    return planetAt(n,ray,h,inner,sunAngle);
 }
 
 vec3 environment(vec3 ray) {
@@ -140,6 +216,53 @@ vec3 environment(vec3 ray) {
     return result;
 }
 
+#ifdef FRACTURE
+varying vec3 vSource, vPoint, vSide;
+varying float vCrust, vEdge;
+void main() {
+    float h = 1.+heightKm/EARTH;
+    vec3 ray = normalize(vPoint-vec3(0.,h,0.));
+    float depth = length(vSource);
+    vec3 original = vSource/max(.00001,depth);
+    float t = splitTime;
+    float blast = max(0.,t-1.7);
+    float wave = acos(clamp(original.y,-1.,1.));
+    vec2 st = vSource.xz+vSource.y*vec2(.42,.17)+vec2(.017,.021)*splitSeed;
+    float veins = texture2D(clouds,st*.34).r;
+    float rock = texture2D(clouds,st*1.89+.08*veins).r;
+    float noise = .68*veins+.32*rock;
+    float arrival = .71*wave+.21*noise+.065*sin(dot(st,vec2(16.,21.)));
+    float spread = smoothstep(arrival-.1,arrival+.16,t);
+    float cooling = exp(-blast*.56);
+    float flash = exp(-abs(t-1.78)*7.);
+    vec3 lava = vec3(1.,.118,.009)+vec3(.0,.38,.055)*pow(noise,2.);
+    vec3 color;
+    if (vCrust > .5) {
+        vec3 n = normalize(original);
+        vec3 surf = planetAt(n,ray,h,0.,distance(ray,sun));
+        float separation = smoothstep(1.68,3.9,t);
+        surf *= mix(1.,.28+.6*max(dot(normalize(vSide),sun),0.),separation);
+        float px = max(.001,fwidth(vEdge));
+        float width = (.0014+.006*noise+.008*flash)*smoothstep(0.,1.3,t);
+        float hot = 1.-smoothstep(width,width+px,vEdge);
+        float halo = exp(-vEdge*(47.-23.*noise));
+        float rim = exp(-abs(t-arrival)*7.);
+        color = surf + lava*spread*cooling*(hot*(3.8+7.*flash)+halo*(.4+.95*noise));
+        color += vec3(.48,.82,1.)*rim*1.9;
+        color += vec3(1.,.38,.09)*flash*(.22+1.4*halo);
+        color += vec3(.35,.85,1.)*6.*exp(-wave*12.)*(1.-smoothstep(.7,1.95,t));
+    } else {
+        // Freshly exposed rock cools from the outer rim toward the mantle.
+        float a = max(.0,1.-depth);
+        float plume = smoothstep(.37,.94,noise+.45*a-.043*blast);
+        float crustLight = .12+.4*abs(dot(normalize(vSide),sun));
+        color = vec3(.18,.079,.054)*crustLight*(.4+rock);
+        color += lava * (plume*2.7+.09+1.5*a+flash*2.7)*cooling;
+        color += vec3(1.,.49,.11)*smoothstep(.52,.98,a)*cooling*5.;
+    }
+    gl_FragColor=vec4(color,1.);
+}
+#else
 void main() {
     if(probe) {
         vec2 a = (vUv-.5)*vec2(PI2,PI2*.5);
@@ -155,6 +278,21 @@ void main() {
     float sunAngle = distance(ray,sun);
     float aa = max(.0001,fwidth(limb)*.65);
     vec3 color = vec3(.0);
+    if (splitTime >= 0.) {
+        // The solid planet is now rendered by the individual moving cells.
+        // The outward pressure front and hot interior sit behind those cells.
+        float t = max(0.,splitTime-1.7);
+        float r = length(ray.xz)*h;
+        float fire = exp(-abs(t-.18)*3.)*smoothstep(1.3,1.86,splitTime);
+        float front = abs(r-(.47+t*1.82));
+        vec3 corona = vec3(.11,.46,1.2)*exp(-abs(r-1.)*112.)*exp(-t*5.);
+        corona += vec3(1.,.26,.075)*fire*exp(-front*7.)*3.;
+        corona += vec3(1.,.63,.35)*smoothstep(.05,.38,t)*exp(-t*1.4-front*59.)*4.8;
+        float hot = smoothstep(1.3,1.82,splitTime)*exp(-t*.77);
+        corona += vec3(1.,.245,.042)*hot*(2.3*exp(-1.9*r)+5.*exp(-8.*r));
+        gl_FragColor = vec4(space(ray,sunAngle)+corona,1.);
+        return;
+    }
     if (limb > -aa) {
         color = space(ray,sunAngle);
         float alt = max(limb,0.) * dip * h*h * EARTH;
@@ -182,3 +320,4 @@ void main() {
     }
     gl_FragColor = vec4(color,1.);
 }
+#endif

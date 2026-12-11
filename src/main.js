@@ -4,12 +4,12 @@ import {
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { Flight } from './flight.js'
 import { Rig } from './camera.js'
-import { Vehicle } from './vehicle.js'
+import { Garage } from './garage.js'
 import { Space, loadMaps } from './space.js'
 import { Optics } from './optics.js'
 import { Interface } from './interface.js'
 import { Motes } from './motes.js'
-import { Reentry } from './reentry.js'
+import { Battle } from './battle.js'
 
 const $ = selector => document.querySelector(selector)
 const surface = $('#space')
@@ -55,10 +55,9 @@ async function run() {
   ])
   $('#status').textContent='Подготовка освещения'
   await new Promise(resolve=>requestAnimationFrame(resolve))
-  const space = new Space(scene,renderer,maps,optics.hdr)
-  const vehicle = new Vehicle(gltf.scene)
-  const entry = new Reentry(vehicle,small)
-  scene.add(vehicle.body)
+  const space = new Space(scene,renderer,maps,optics.hdr,small)
+  const garage = new Garage(scene,rig,flight,small,gltf.scene)
+  const battle = new Battle(scene,space,small)
   if (small) space.key.shadow.mapSize.setScalar(1024)
 
   let quality = 0, scale = 1, aspect = 1
@@ -72,24 +71,34 @@ async function run() {
     aspect = w/h
     elapsed = samples = stable = 0
   }
+  let needsUpdate = false
   const ui = new Interface({
-    surface,rig,vehicle,space,flight,
-    setQuality:i=>{ quality=i; scale=1; resize() },
+    surface,rig,garage,space,flight,battle,
+    redraw:()=>{ needsUpdate=true },
+    setQuality:i=>{
+      quality=i
+      space.uniforms.fineDetail.value = i === 2 || (i === 0 && !small)
+      scale=1
+      resize()
+    },
   })
   window.addEventListener('resize',resize)
   resize()
   const nudge = new Euler()
-  const body = vehicle.body
   function step(dt) {
+    const { vehicle,entry } = garage.current
+    const body = vehicle.body
     const controls = ui.input.read()
     const entering = flight.entering
-    flight.update(dt,controls)
+    if (battle.active) battle.advance(dt)
+    else flight.update(dt,controls)
     if(!entering && flight.entering) ui.entryView()
     if(entering && !flight.entering) {
       ui.resetView()
       if(!ui.hidden) ui.message('Новый полёт')
     }
     ui.updateEntry(flight)
+    ui.updateBattle()
     body.quaternion.copy(flight.rotation)
     const t = flight.time
     if(!rig.reduced) {
@@ -105,14 +114,16 @@ async function run() {
       }
     }
     rig.update(dt,flight,body,aspect)
+    optics.entry(flight,dt)
+    space.update(flight,rig,aspect,dt)
+    battle.update(vehicle,rig,aspect,optics)
     vehicle.update(dt,flight,cam,controls,rig)
     entry.update(flight,rig.reduced)
-    optics.entry(flight,dt)
-    space.update(flight,rig,aspect)
-    motes.lines.visible = !rig.reduced
+    motes.lines.visible = !rig.reduced && !battle.active
     if(motes.lines.visible) motes.update(dt,flight,cam)
     if(!ui.hidden) ui.hud.update(flight,space.bearing)
     ui.audio.update(flight,rig.cockpit)
+    ui.audio.battle(battle.time,battle.seed)
   }
 
   step(0)
@@ -135,7 +146,7 @@ async function run() {
       wasPaused=ui.paused
       needsUpdate=false
       step(dt)
-      optics.draw(scene,cam,rig.reduced ? 0 : flight.boost)
+      optics.draw(scene,cam,rig.reduced || battle.active ? 0 : flight.boost,battle.background)
       if(quality===0 && dt>0) {
         elapsed+=dt
         samples++
@@ -153,7 +164,6 @@ async function run() {
       }
     } catch (err) { fail(err) }
   }
-  let needsUpdate = false
   window.addEventListener('resize',()=>needsUpdate=true)
   $('#panel').addEventListener('click',()=>needsUpdate=true)
   renderer.setAnimationLoop(animate)

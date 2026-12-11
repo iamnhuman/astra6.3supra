@@ -1,4 +1,5 @@
-import { cpSync } from 'node:fs'
+import { cpSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
 
@@ -10,14 +11,29 @@ function sourceEntry() {
     transformIndexHtml: {
       order: 'pre',
       handler(html) {
-        return html.replace('./assets/astra.js', './src/main.js')
-          .replace('./assets/astra.css', './src/style.css')
+        return html.replace(/\.\/assets\/astra\.js(?:\?v=\w+)?/, './src/main.js')
+          .replace(/\.\/assets\/astra\.css(?:\?v=\w+)?/, './src/style.css')
       },
     },
     writeBundle({dir}) {
       cpSync('public', join(dir, 'public'), {
         recursive: true, filter: path => !path.endsWith('.DS_Store'),
       })
+    },
+  }
+}
+
+// A cached entry module can refer to chunks removed by a later Pages deploy.
+function versionEntries() {
+  return {
+    name: 'astra-version-entries',
+    writeBundle() {
+      const html = readFileSync('index.html','utf8')
+      const next = html.replace(/(\.\/assets\/astra\.(?:js|css))(?:\?v=\w+)?/g, (_,path)=>{
+        const version = createHash('sha256').update(readFileSync(path)).digest('hex').slice(0,10)
+        return path+'?v='+version
+      })
+      if (next !== html) writeFileSync('index.html',next)
     },
   }
 }
@@ -51,7 +67,7 @@ export default defineConfig(({mode}) => {
   return {
     base: './',
     publicDir: false,
-    plugins: pages ? [] : [sourceEntry(), socialPreview()],
+    plugins: pages ? [versionEntries()] : [sourceEntry(), socialPreview()],
     build: {
       outDir: pages ? 'assets' : 'dist',
       assetsDir: pages ? '' : 'assets',

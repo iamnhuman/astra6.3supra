@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
   <meta name="theme-color" content="#060a12">
   <title>Тест Astra 6.3 · Toyota Supra на орбите</title>
-  <meta name="description" content="Управляйте Toyota Supra MK IV на орбите Земли. Включите форсаж над Японией и попробуйте войти в атмосферу.">
+  <meta name="description" content="Выберите Supra A70, A80 или GR Supra A90 и отправляйтесь на орбиту Земли. Пролетите над Японией, Италией и США, а затем войдите в атмосферу.">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="ru_RU">
   <meta property="og:site_name" content="Astra">
   <meta property="og:title" content="Тест Astra 6.3 · Toyota Supra на орбите">
-  <meta property="og:description" content="Управляйте Toyota Supra MK IV на орбите Земли. Включите форсаж над Японией и попробуйте войти в атмосферу.">
+  <meta property="og:description" content="Выберите Supra A70, A80 или GR Supra A90 и отправляйтесь на орбиту Земли. Пролетите над Японией, Италией и США, а затем войдите в атмосферу.">
   <meta property="og:url" content="https://iamnhuman.github.io/astra6.3supra/">
   <meta property="og:image" content="https://iamnhuman.github.io/astra6.3supra/public/astra-supra.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -19,14 +19,19 @@
   <meta property="og:image:alt" content="«Тест Astra 6.3». Оранжевая Toyota Supra MK IV на орбите Земли.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Тест Astra 6.3 · Toyota Supra на орбите">
-  <meta name="twitter:description" content="Управляйте Toyota Supra MK IV на орбите Земли. Включите форсаж над Японией и попробуйте войти в атмосферу.">
+  <meta name="twitter:description" content="Выберите Supra A70, A80 или GR Supra A90 и отправляйтесь на орбиту Земли. Пролетите над Японией, Италией и США, а затем войдите в атмосферу.">
   <meta name="twitter:image" content="https://iamnhuman.github.io/astra6.3supra/public/astra-supra.jpg">
   <meta name="twitter:image:alt" content="«Тест Astra 6.3». Оранжевая Toyota Supra MK IV на орбите Земли.">
   <link rel="icon" href="./public/mark.svg">
-  <link rel="stylesheet" href="./assets/astra.css">
+  <link rel="stylesheet" href="./assets/astra.css?v=70da535dd6">
 </head>
 <body>
   <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/><circle cx="12" cy="12" r="1"/></symbol>
+    <g id="modelWheels" fill="none" stroke="currentColor">
+      <circle cx="31" cy="35" r="8.2" stroke-width="3"/><circle cx="112" cy="35" r="8.2" stroke-width="3"/>
+      <circle cx="31" cy="35" r="4"/><circle cx="112" cy="35" r="4"/>
+    </g>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4.5 6.5h3l1.7-2.6h5.6l1.7 2.6h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="12.9" r="3.85"/></symbol>
     <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 10l5 5m0-5-5 5"/></symbol>
     <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM15.6 8.9a4.7 4.7 0 0 1 0 6.2m2.8-9.2a8.6 8.6 0 0 1 0 12.2"/></symbol>
@@ -51,14 +56,19 @@
         <div class="cursor"></div>
       </div>
       <nav class="tools" aria-label="Полёт">
+        <button class="round" id="battle" aria-label="Боевой режим" aria-keyshortcuts="G" data-tip="Боевой режим · G" aria-pressed="false"><svg><use href="#i-target"/></svg></button>
         <button class="round" id="camera" aria-label="Камера" data-tip="Камера · C" aria-expanded="false"><svg><use href="#i-camera"/></svg></button>
         <button class="round" id="sound" aria-label="Включить звук" data-tip="Звук · M" aria-pressed="false"><svg><use href="#i-mute"/></svg></button>
-        <button class="round" id="settings" aria-label="Настройки" data-tip="Настройки"><svg><use href="#i-options"/></svg></button>
+        <button class="round" id="settings" aria-label="Выбор Supra и настройки" data-tip="Выбор Supra и настройки"><svg><use href="#i-options"/></svg></button>
         <button class="round" id="full" aria-label="На весь экран" data-tip="На весь экран · F"><svg><use href="#i-full"/></svg></button>
         <button class="round" id="pause" aria-label="Пауза" data-tip="Пауза · P"><svg><use href="#i-pause"/></svg></button>
         <div id="cameraList" class="glass" hidden></div>
       </nav>
     </header>
+    <div id="weapon" hidden>
+      <button id="fire" aria-keyshortcuts="L"><svg><use href="#i-target"/></svg>Огонь <kbd>L</kbd></button>
+      <output id="phase" role="status" hidden></output>
+    </div>
     <div id="entry" hidden>
       <span id="entryLabel" role="status"></span>
       <div id="heatTrack"><div></div></div>
@@ -101,18 +111,46 @@
     <button class="round" id="close" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button>
     <section id="paused">
       <h1>Пауза</h1>
-      <p>Toyota Supra MK IV</p>
+      <p id="currentCar">Toyota Supra A80</p>
       <button class="primary" id="play">Продолжить полёт</button>
       <div class="menu">
+        <button id="combatMode"><span>Включить боевой режим</span><kbd>G</kbd></button>
         <button id="dive"><span>Войти в атмосферу</span><kbd>B</kbd></button>
         <button data-open="controls">Управление</button>
-        <button data-open="options">Настройки</button>
+        <button data-open="options">Выбор Supra и настройки</button>
         <button id="reset">Начать заново</button>
       </div>
     </section>
     <section id="options" hidden>
       <h1>Настройки</h1>
-      <label class="label" for="paints">Toyota Supra MK IV <span id="paintName"></span></label>
+      <div class="label">Модель <span id="modelStatus" role="status">Toyota Supra A80</span></div>
+      <div class="choices" id="models" role="group" aria-label="Модель Supra">
+        <button data-model="a70" data-name="Toyota Supra A70" aria-keyshortcuts="1">
+          <svg viewBox="0 0 144 48" aria-hidden="true">
+            <path d="M4 35 5 27 12 23 21 22 22 17 29 18 30 21 43 19 65 7 Q72 5 89 6 L123 16 129 16 129 13 140 13 139 18 136 19 139 32 135 35 124 36 A12 12 0 0 0 100 36 L43 36 A12 12 0 0 0 19 36Z M48 19 67 8 81 8 80 18Z M83 18 84 8 90 8 116 17Z"/>
+            <path class="trim" d="M6 28 22 27 M40 27 103 26 M122 25 138 24 M81 20 80 33 M91 21 97 21"/>
+            <use href="#modelWheels"/>
+          </svg>
+          A70<small>MK III</small>
+        </button>
+        <button data-model="a80" data-name="Toyota Supra A80" aria-keyshortcuts="2" aria-pressed="true">
+          <svg viewBox="0 0 144 48" aria-hidden="true">
+            <path d="M4 35 Q1 23 20 21 L43 18 Q63 4 79 5 Q92 4 118 17 L129 17 127 8 120 7 121 4 138 5 137 8 133 8 135 18 Q143 26 137 34 L124 36 A12 12 0 0 0 100 36 L43 36 A12 12 0 0 0 19 36Z M49 18 Q64 7 77 7 L81 7 83 17Z M86 17 84 8 Q96 9 110 17Z"/>
+            <path class="trim" d="M51 21 50 30 54 34 83 33 87 20 M92 24 98 24 93 31Z M8 27 18 24 M132 21 138 22"/>
+            <use href="#modelWheels"/>
+          </svg>
+          A80<small>MK IV</small>
+        </button>
+        <button data-model="a90" data-name="Toyota GR Supra A90" aria-keyshortcuts="3">
+          <svg viewBox="0 0 144 48" aria-hidden="true">
+            <path d="M3 36 6 32 4 25 Q17 18 42 17 Q61 11 67 6 Q75 3 88 5 Q99 8 114 16 Q128 17 135 13 L138 16 136 20 141 26 138 31 140 35 124 36 A12 12 0 0 0 100 36 L43 36 A12 12 0 0 0 19 36Z M53 17 68 8 Q75 5 84 7 L90 18 Q74 20 53 17Z M93 18 88 8 Q98 11 106 17Z"/>
+            <path class="trim" d="M46 30 Q76 34 97 21 L88 31 57 34 M7 26 18 23 M123 19 137 19 M12 34 16 29 11 30Z"/>
+            <use href="#modelWheels"/>
+          </svg>
+          A90<small>GR · MK V</small>
+        </button>
+      </div>
+      <div class="label">Цвет кузова <span id="paintName"></span></div>
       <div id="paints"></div>
       <div class="label">Участок орбиты</div>
       <div class="choices" id="places"><button>Япония<small>День</small></button><button>Италия<small>Закат</small></button><button>США<small>Ночь</small></button></div>
@@ -122,12 +160,12 @@
         <button id="clean">Скрыть интерфейс <kbd>H</kbd></button>
         <button data-open="controls">Управление</button>
       </div>
-      <footer><a href="./public/CREDITS.txt" target="_blank" rel="noopener">Модель</a><span>·</span><a href="./public/earth/CREDITS.txt" target="_blank" rel="noopener">Карты и текстуры</a></footer>
+      <footer><a href="./public/CREDITS.txt" target="_blank" rel="noopener">Модели</a><span>·</span><a href="./public/earth/CREDITS.txt" target="_blank" rel="noopener">Карты и текстуры</a></footer>
     </section>
     <section id="controls" hidden>
       <h1>Управление</h1>
       <div id="keys"></div>
-      <p class="touch-detail">Левый джойстик меняет направление. Справа расположены стабилизация, форсаж и кнопки тяги. Ведите пальцем по экрану для обзора, двумя пальцами меняйте масштаб.</p>
+      <p class="touch-detail">Левый джойстик меняет направление. Справа расположены стабилизация, форсаж и кнопки тяги. Ведите пальцем по экрану для обзора, двумя пальцами меняйте масштаб. Коснитесь значка прицела и нажмите «Огонь», чтобы выстрелить по Земле.</p>
       <details>
         <summary>Геймпад</summary>
         <p>Левый стик меняет курс и тангаж, правый вращает камеру. Курки регулируют тягу, верхние бамперы отвечают за крен.</p>
@@ -142,6 +180,6 @@
     <div id="status">Подготовка к полёту</div>
     <button id="reload" hidden>Повторить</button>
   </div>
-  <script type="module" src="./assets/astra.js"></script>
+  <script type="module" src="./assets/astra.js?v=531fce55d5"></script>
 </body>
 </html>

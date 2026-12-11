@@ -51,10 +51,21 @@ export class Optics {
     }
   }
 
-  draw(scene,camera,boost) {
+  draw(scene,camera,boost,background = null) {
     const renderer = this.renderer
     renderer.setRenderTarget(this.scene)
-    renderer.render(scene,camera)
+    if (background) {
+      // The fragments use Earth radii, the car and its beams use metres.
+      // Keep the HDR colour buffer and start a new depth range for the car.
+      renderer.render(background,camera)
+      renderer.clearDepth()
+      renderer.autoClear = false
+      try {
+        renderer.render(scene,camera)
+      } finally {
+        renderer.autoClear = true
+      }
+    } else renderer.render(scene,camera)
     if (this.hdr) {
       let previous = this.scene
       this.quad.material = this.down

@@ -80,7 +80,7 @@ export class Reentry {
       group.position.copy(start)
       vehicle.fixture.add(group)
       for(const mesh of meshes) {
-        if(mesh.name.startsWith('esta80_'+name)) group.attach(mesh)
+        if(mesh.name.startsWith('esta80_'+name) || mesh.name.startsWith(name)) group.attach(mesh)
       }
       return {group,start,speed:new Vector3(...velocity),spin,delay}
     })

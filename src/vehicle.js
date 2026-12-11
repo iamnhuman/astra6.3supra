@@ -5,6 +5,8 @@ import {
 } from 'three'
 import vertexShader from './shaders/plume.vert?raw'
 import fragmentShader from './shaders/plume.frag?raw'
+import { buildA70 } from './a70.js'
+import { buildA90 } from './a90.js'
 
 export const paints = [
   ['Оранжевый металлик',0xff590e,.41,.225],
@@ -138,17 +140,24 @@ function finish(m) {
 
 const viewDir = new Vector3()
 export class Vehicle {
-  constructor(model) {
+  constructor(model, id = 'a80') {
+    this.id = id
     this.body = new Group()
     this.fixture = new Group()
     this.materials = new Map()
     this.body.add(this.fixture)
     this.fixture.rotation.y = Math.PI
     this.fixture.position.y = -.65
-    this.wheels = []
-    this.buildModel(model)
+    if (id === 'a80') {
+      this.buildModel(model)
+      this.fixture.add(numberPlate())
+      this.seat = [-.347,.411,.275]
+    } else {
+      this.variant = id === 'a70' ? buildA70() : buildA90(model)
+      this.fixture.add(this.variant.root)
+      this.seat = this.variant.seat
+    }
     this.paint(0)
-    this.fixture.add(numberPlate())
     this.buildLights()
   }
 
@@ -188,11 +197,12 @@ export class Vehicle {
   }
   paint(index) {
     const [,hex,metal,rough] = paints[index]
+    this.color = index
+    if (this.variant) return this.variant.paint(hex,metal,rough)
     const paint = this.materials.get('esta80')
     paint.color.setHex(hex)
     paint.metalness = metal
     paint.roughness = rough
-    this.color = index
   }
 
   buildLights() {
@@ -215,25 +225,32 @@ export class Vehicle {
       this.fixture.add(mesh)
       this.lights.push({mesh,dir})
     }
-    for(const s of [-1,1]) {
+    if (this.variant) {
+      for (const params of this.variant.lamps) lamp(...params)
+    } else for(const s of [-1,1]) {
       for(const [x,z] of [[.273,2.127],[.375,2.11],[.479,2.091],[.577,2.057]]) {
         lamp(x*s,.831,-z-.048,0xff1104,.262,-1)
       }
       lamp(.427*s,.636,2.16,0xc1deff,.48,1)
       lamp(.557*s,.63,2.137,0xa0cdff,.31,1)
     }
-    lamp(.558,.328,-2.21,0x659aff,.63,0)
-    const plume = new Mesh(new CylinderGeometry(.012,.052,1,32,12,true), new ShaderMaterial({
+    const geometry = new CylinderGeometry(.012,.052,1,32,12,true)
+    const material = new ShaderMaterial({
       vertexShader,fragmentShader, uniforms:{t:{value:0},power:{value:0}},
-      transparent:true,depthWrite:false,side:DoubleSide,blending:AdditiveBlending,
-    }))
-    plume.rotation.x = -Math.PI/2
-    plume.material.forceSinglePass = true
-    this.fixture.add(plume)
-    this.plume = plume
+      transparent:true,depthWrite:false,forceSinglePass:true,side:DoubleSide,blending:AdditiveBlending,
+    })
+    const pipes = this.variant?.exhaust ?? [[.558,.328,-2.18]]
+    this.plumes = pipes.map(([x,y,z])=>{
+      lamp(x,y,z-.03,0x659aff,.63,0)
+      const plume = new Mesh(geometry,material)
+      plume.rotation.x = -Math.PI/2
+      plume.position.set(x,y,z)
+      this.fixture.add(plume)
+      return {plume,z}
+    })
   }
 
-  update(dt,flight,camera,controls,rig) {
+  updateA80(dt,flight,controls,rig) {
     const m = rig.reduced ? 0 : 1
     for (const wheel of this.wheels) wheel.rotation.x += dt*.29*flight.speed*m
     this.steering.rotation.z = MathUtils.damp(this.steering.rotation.z,controls.turn*1.3,8,dt)
@@ -242,6 +259,11 @@ export class Vehicle {
     this.materials.get('esta80_glass').opacity = rig.cockpit ? .04 : .66
     this.materials.get('esta80_brake').emissiveIntensity = .29 + 4*Math.max(0,-flight.thrust)
     this.materials.get('esta80_chmsl').emissiveIntensity = .03 + 4.5*Math.max(0,-flight.thrust)
+  }
+
+  update(dt,flight,camera,controls,rig) {
+    if (this.variant) this.variant.update(dt,flight,controls,rig)
+    else this.updateA80(dt,flight,controls,rig)
     viewDir.copy(camera.position).sub(this.body.position).normalize().applyQuaternion(
       this.body.quaternion.clone().invert()
     )
@@ -251,11 +273,13 @@ export class Vehicle {
       mesh.visible = !rig.cockpit && mesh.material.opacity > .003
     }
     const power = flight.boost
-    const length = power*(1.66+.11*Math.sin(flight.time*66)*m)
-    this.plume.scale.y = length
-    this.plume.position.set(.558,.328,-2.18-length*.5)
-    this.plume.visible = power > .015
-    this.plume.material.uniforms.t.value = flight.time
-    this.plume.material.uniforms.power.value = power
+    const length = power*(1.66+(rig.reduced ? 0 : .11*Math.sin(flight.time*66)))
+    for (const {plume,z} of this.plumes) {
+      plume.scale.y = length
+      plume.position.z = z-length*.5
+      plume.visible = power > .015
+      plume.material.uniforms.t.value = flight.time
+      plume.material.uniforms.power.value = power
+    }
   }
 }

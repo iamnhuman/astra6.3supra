@@ -25,3 +25,18 @@ stars-4k.jpg         8k_stars_milky_way.jpg      Resized in linear light
 The original files can be found at
 https://www.solarsystemscope.com/textures/download/
 followed by the corresponding source filename.
+
+Regional maps — NASA Earthdata, Global Imagery Browse Services (GIBS).
+Source: https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi
+WMS GetMap, EPSG:4326, version 1.1.1, JPEG. Bounding boxes are in degrees,
+ordered west, south, east, north. These regional layers are independent of
+the Solar System Scope adaptations above.
+
+japan.jpg        BlueMarble_ShadedRelief   118,24,150,48    4096x3072
+italy.jpg        BlueMarble_ShadedRelief   -3,28,29,52      4096x3072
+italy-night.jpg  VIIRS_Black_Marble        -3,28,29,52      3072x2304
+usa-night.jpg    VIIRS_Black_Marble        -90,30,-58,54    4096x3072
+
+Blue Marble — NASA Earth Observatory, Reto Stöckli and collaborators.
+Black Marble — NASA Earth Observatory, Suomi NPP VIIRS data.
+In-game lighting, cloud cover and city patterns are artistic simulations.

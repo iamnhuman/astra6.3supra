@@ -60,6 +60,7 @@ export class FlightAudio {
     this.enabled = enabled
     clearTimeout(this.suspendTimer)
     if (!enabled) {
+      this.stopBattle()
       if (this.ctx) this.fade(false)
       return false
     }
@@ -82,6 +83,7 @@ export class FlightAudio {
   setPaused(paused) {
     if (this.paused === paused) return
     this.paused = paused
+    if (paused) this.stopBattle()
     if (!this.enabled || !this.ctx) return
     if (!paused) this.ctx.resume().catch(() => {})
     this.fade(!paused)
@@ -98,6 +100,7 @@ export class FlightAudio {
   build() {
     const ctx = this.ctx
     this.master = gain(ctx.destination, 0)
+    this.battleBuffer = this.battleSeed = null
     this.pad = ambience(this.master)
     this.timbre = wave(ctx, [0, 1, 0.32, 0.18, 0.072, 0.048, 0.025, 0.01])
     this.bar = this.nextChange = 0
@@ -148,6 +151,63 @@ export class FlightAudio {
     this.thump.start()
     noise.start()
     this.crank.start()
+  }
+
+  stopBattle() {
+    if (!this.cue) return
+    const {source, envelope} = this.cue
+    const now = this.ctx.currentTime
+    envelope.gain.setTargetAtTime(0,now,.005)
+    source.stop(now+.03)
+    this.cue = null
+  }
+
+  // Synthesis runs outside the frame loop. Seek to the simulation clock
+  // whenever sound is enabled mid-shot or a long frame causes clock drift.
+  battle(time,seed) {
+    if (!this.enabled || this.paused || !this.ctx) return
+    if (time < 0 || time >= 8.45) return this.stopBattle()
+    if (seed !== this.battleSeed) {
+      this.stopBattle()
+      this.battleSeed = seed
+      this.battleBuffer = null
+      if (!this.battleWorker) {
+        try {
+          this.battleWorker = new Worker(new URL('./battle-audio.js',import.meta.url),{type:'module'})
+        } catch (error) {
+          console.warn('Звук боевого режима недоступен',error)
+          return
+        }
+        this.battleWorker.onerror = ()=>{
+          this.battleWorker.terminate()
+          this.battleWorker = null
+        }
+        this.battleWorker.onmessage = ({data})=>{
+          if (data.seed !== this.battleSeed || !this.ctx) return
+          const buffer = this.ctx.createBuffer(2,data.left.length,data.rate)
+          buffer.copyToChannel(data.left,0)
+          buffer.copyToChannel(data.right,1)
+          this.battleBuffer = buffer
+        }
+      }
+      this.battleWorker.postMessage(seed)
+    }
+    const ctx = this.ctx
+    const now = ctx.currentTime
+    if (!this.battleBuffer || (this.cue && Math.abs(now-this.cue.start-time)<.12)) return
+    this.stopBattle()
+    const source = ctx.createBufferSource()
+    const envelope = gain(this.master,0)
+    source.buffer = this.battleBuffer
+    source.connect(envelope)
+    source.onended = ()=>{
+      source.disconnect()
+      envelope.disconnect()
+      if (this.cue?.source === source) this.cue = null
+    }
+    envelope.gain.setTargetAtTime(1,now,.005)
+    source.start(now,time)
+    this.cue = {source,envelope,start:now-time}
   }
 
   // Keep all envelopes on the simulation clock so pausing, resetting or

@@ -7,6 +7,7 @@ import {
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 import vertexShader from './shaders/screen.vert?raw'
 import fragmentShader from './shaders/orbit.frag?raw'
+import { RegionMaps, routes } from './regions.js'
 
 const { degToRad } = MathUtils
 const Y = new Vector3(0,1,0)
@@ -30,8 +31,9 @@ export async function loadMaps(small, progress) {
   await Promise.all(Object.entries(textures).map(async ([key, [file, low, srgb]]) => {
     const tex = await loader.loadAsync('./public/earth/' + ((small && low) || file))
     if (srgb) tex.colorSpace = SRGBColorSpace
-    tex.wrapS = tex.wrapT = RepeatWrapping
-    if (['daylight','clouds','cityLights'].includes(key)) tex.anisotropy = small ? 2 : 4
+    tex.wrapS = RepeatWrapping
+    if (key === 'clouds' || key === 'milkyWay') tex.wrapT = RepeatWrapping
+    if (['daylight','clouds','cityLights','terrain','oceans'].includes(key)) tex.anisotropy = small ? 2 : 8
     maps[key] = V(tex)
     progress()
   }))
@@ -49,8 +51,11 @@ function mapFrame(lat, lon) {
 }
 
 export class Space {
-  constructor(scene, renderer, maps, hdr) {
+  constructor(scene, renderer, maps, hdr, small = false) {
+    this.regions = new RegionMaps(small)
     this.uniforms = {
+      ...this.regions.uniforms, fineDetail:V(!small),
+      splitTime:V(-1), splitSeed:V(0),
       ...maps, skyBasis:V(new Matrix3()), earthBasis:V(new Matrix3()), celestialBasis:V(new Matrix3()),
       extent:V(new Vector2()), sun:V(new Vector3()), moon:V(new Vector3()),
       heightKm:V(420), clockTime:V(0), cloudPhase:V(0), probe:V(false),
@@ -106,11 +111,12 @@ export class Space {
 
   choose(i) {
     this.location = i
-    const places = [[29.5,134],[35,13],[39,-74]]
-    this.uniforms.cloudPhase.value = [165/360,.37,0][i]
+    const route = routes[i]
+    this.regions.choose(route)
+    this.uniforms.cloudPhase.value = route.drift
     this.uniforms.heightKm.value = 420
     this.uniforms.clockTime.value = 0
-    this.frame = mapFrame(...places[i])
+    this.frame = mapFrame(...route.start)
     this.solar = new Vector3(-.998,[-.025,-.32,-1.72][i],[-.048,-.15,.54][i]).normalize()
     this.lunar = new Vector3(-.363,-.095,-.927).normalize()
     this.uniforms.sun.value.copy(this.solar)
@@ -118,7 +124,8 @@ export class Space {
     this.bakeReflection(this.renderer)
   }
 
-  update(flight, rig, aspect) {
+  update(flight, rig, aspect, dt = 0) {
+    this.regions.update(dt)
     const u = this.uniforms
     const inv = q.copy(flight.worldRotation).invert()
     u.celestialBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(inv).premultiply(
@@ -151,6 +158,7 @@ export class Space {
     this.key.intensity = 4.9*day
     this.fill.intensity = 1.05+.98*day
     this.rim.intensity = 2.4-.85*day
+    this.rim.color.setHex(0x9dcaff)
     this.scene.environmentIntensity = .64+.37*day
   }
 }

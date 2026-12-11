@@ -1,7 +1,7 @@
 {
   "name": "supra-orbit",
   "version": "1.0.0",
-  "description": "Astra — управляемая Toyota Supra Mk IV на орбите Земли",
+  "description": "Astra — три поколения Toyota Supra на орбите Земли",
   "scripts": {
     "test": "node --test",
     "dev": "vite",

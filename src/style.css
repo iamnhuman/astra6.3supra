@@ -245,3 +245,53 @@ body:has(#entry:not([hidden])) #notice {opacity:0}
 @media (max-width:800px){#entry {top:calc(env(safe-area-inset-top) + var(--pad) + 106px); font-size:13px}}
 @media (max-width:420px){.brand span {left:6%; font-size:10px}}
 @media (max-height:520px){#entry {top:calc(env(safe-area-inset-top) + 58px); padding:6px 15px; font-size:12px}}
+
+#models button {font:600 16px/1.1 'Space Grotesk',sans-serif; padding:9px 0 11px}
+#models button[aria-pressed=true] {color:#ffab70}
+#models button:disabled {opacity:.56; cursor:default}
+#models small {font:500 10px/1.2 'IBM Plex Mono',monospace; letter-spacing:.045em}
+#models svg {display:block; width:90%; height:auto; margin:0 auto 7px; fill:currentColor; fill-rule:evenodd; stroke:none}
+#models .trim {stroke:#101723; stroke-width:1.35; fill:none}
+#modelStatus {text-align:right; margin-left:10px}
+#models button[aria-busy=true] {border-style:dashed; color:#ffbf98}
+#options .label {margin-top:19px}
+
+#battle[aria-pressed=true] {color:#98ecff; background:#113e55a8; border-color:#9ae9ffbd; box-shadow:0 0 20px #49d9ff30}
+#battle:disabled,#camera:disabled {opacity:.48; cursor:default}
+#weapon {
+  position:absolute; right:max(var(--edge),env(safe-area-inset-right));
+  top:calc(var(--pad) + var(--tool) + env(safe-area-inset-top) + 16px);
+}
+#fire,#phase {
+  display:flex; align-items:center; gap:9px; padding:10px 17px; min-height:44px;
+  font-size:14px; font-weight:700; border-radius:26px; background:#071922d9;
+  border:1px solid #87e7ff9c; color:#ccf7ff; backdrop-filter:blur(15px);
+}
+#fire svg {width:19px; height:19px}
+#fire kbd {font-size:12px}
+#fire:hover,#fire:active {background:#11394a}
+#phase {border-color:#ff904b8a; background:#1a0f09b8; color:#ffbf92}
+#hud:has(#cameraList:not([hidden])) #weapon {visibility:hidden}
+#hud.firing .instruments,#hud.firing #touch,#hud.firing #compass,
+#hud.firing + #restore + #notice,#hud.firing #entry {display:none}
+#hud.firing {background:none}
+#combatMode {color:#9ceaff}
+@media(max-width:960px) and (min-width:801px) {
+  #compass {width:208px; left:41%}
+}
+@media(max-width:800px) {
+  #fire {flex-direction:column; min-width:48px; padding:8px; font-size:11px; gap:1px; border-radius:15px}
+  #fire kbd {display:none}
+  #compass {width:min(235px,51vw)}
+  #phase {padding:7px 12px; min-height:35px; font-size:12px}
+}
+@media(max-width:395px){
+  .tools {gap:4px}
+  :root {--tool:33px; --edge:11px}
+  .brand img {width:96px}
+}
+@media(max-width:326px){
+  .brand img {width:85px}
+  :root {--tool:32px}
+}
+@media(pointer:coarse){#fire kbd {display:none}}

@@ -8,7 +8,6 @@ export const shots = [
   { name:'Из салона', yaw:0, down:.09, bank:0, scale:1 },
   { name:'Кинооблёт', yaw:1.12, down:.182, bank:-.115, scale:1.07 },
 ]
-const near = new Vector3(-.347,.411,.275)
 const offset = new Vector3(), q = new Quaternion()
 const angle = new Euler(0,0,0,'YXZ')
 const pi2 = Math.PI * 2
@@ -17,6 +16,7 @@ const wrap = x => x - pi2 * Math.round(x / pi2)
 export class Rig {
   constructor(camera) {
     this.camera = camera
+    this.seat = new Vector3(-.347,.411,.275)
     this.sky = new Quaternion()
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     this.index = 0
@@ -70,7 +70,7 @@ export class Rig {
 
     const thrust = m*flight.boost
     if (view) {
-      cam.position.copy(near).applyQuaternion(body.quaternion).add(body.position)
+      cam.position.copy(this.seat).applyQuaternion(body.quaternion).add(body.position)
       cam.quaternion.copy(body.quaternion).multiply(q.setFromEuler(angle.set(
         -this.elevation,this.azimuth,0
       )))

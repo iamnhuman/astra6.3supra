@@ -5,3 +5,22 @@ License: Creative Commons Attribution 4.0 International (CC BY 4.0)
 https://creativecommons.org/licenses/by/4.0/
 GLB mirror: https://media.githubusercontent.com/media/maxta85/test-game/HEAD/assets/cars/supra_mk4.glb
 Adapted for Astra with baked per-vertex ambient occlusion, new finishes, lights and number plate.
+
+Toyota GR Supra A90
+Model Information:
+* title:	Toyota Supra MK5 A90
+* source:	https://sketchfab.com/3d-models/toyota-supra-mk5-a90-30528ef37af844919074498f979b9515
+* author:	pryanex (https://sketchfab.com/pryanex)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Toyota Supra MK5 A90" (https://sketchfab.com/3d-models/toyota-supra-mk5-a90-30528ef37af844919074498f979b9515) by pryanex (https://sketchfab.com/pryanex) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+Adapted for Astra with baked vertex ambient occlusion, reoriented and split
+meshes, wheel and steering pivots, new materials and lighting.
+
+Toyota Supra A70
+Original procedural model created for this simulator, based on the design
+of the third generation Toyota Supra.

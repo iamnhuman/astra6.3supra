@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 
 const root = new URL('https://iamnhuman.github.io/astra6.3supra/')
 const page = new URL('index.html', root)
@@ -15,8 +16,11 @@ function localFile(path, parent = page) {
 }
 
 test('GitHub Pages can serve the root index without a dev server', () => {
-  assert.ok(html.includes('src="./assets/astra.js"'))
-  assert.ok(html.includes('href="./assets/astra.css"'))
+  for (const name of ['astra.js', 'astra.css']) {
+    const path = './assets/'+name
+    const version = createHash('sha256').update(readFileSync(path)).digest('hex').slice(0,10)
+    assert.ok(html.includes(`"${path}?v=${version}"`), 'Outdated version of '+name)
+  }
   assert.ok(!html.includes('/src/'))
   for (const [, path] of html.matchAll(/\b(?:src|href)="([^"#]+)"/g)) localFile(path)
   assert.ok(html.includes(`property="og:url" content="${root}"`))
@@ -39,8 +43,9 @@ test('Published JS and CSS resolve their dependencies under the project URL', ()
     }
   }
   const js = readFileSync('assets/astra.js', 'utf8')
-  for (const path of ['./public/supra.glb', './public/earth/']) assert.ok(js.includes(path), path)
+  for (const path of ['./public/supra.glb','./public/supra-a90.glb','./public/earth/']) assert.ok(js.includes(path), path)
   localFile('./public/supra.glb')
+  localFile('./public/supra-a90.glb')
   for (const [, texture] of js.matchAll(/["']([\w-]+\.(?:jpg|webp))["']/g)) {
     localFile('./public/earth/' + texture)
   }
