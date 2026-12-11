@@ -2,6 +2,7 @@ import {
   AdditiveBlending, DoubleSide, InstancedBufferGeometry, MathUtils, Mesh,
   PlaneGeometry, PointLight, ShaderMaterial, Vector2, Vector3,
 } from 'three'
+import { Emitters } from './emitters.js'
 import vertexShader from './shaders/beam.vert?raw'
 import fragmentShader from './shaders/beam.frag?raw'
 
@@ -12,6 +13,8 @@ const { smoothstep } = MathUtils
 
 export class Beam {
   constructor(scene,small=false) {
+    this.mounts = new Emitters(scene)
+    this.focus = new Vector3()
     const sheet = new PlaneGeometry(2,2)
     const geometry = new InstancedBufferGeometry().copy(sheet)
     sheet.dispose()
@@ -19,7 +22,7 @@ export class Beam {
     geometry.instanceCount = this.count
     this.uniforms = {
       emitters:{value:[new Vector3(),new Vector3()]}, aim:{value:new Vector2()},
-      elapsed:{value:0}, charge:{value:0}, phase:{value:0}, motion:{value:1},
+      elapsed:{value:0}, impact:{value:0}, charge:{value:0}, phase:{value:0}, motion:{value:1},
     }
     const material = new ShaderMaterial({
       vertexShader,fragmentShader,uniforms:this.uniforms,
@@ -36,32 +39,31 @@ export class Beam {
     scene.add(this.mesh,...this.lights)
   }
 
-  update(time,vehicle,camera,target,seed,reduced) {
-    const active = time >= 0 && time < 2.65
-    this.mesh.visible = active
-    if (!active) {
-      for (const light of this.lights) light.intensity = 0
-      return
-    }
+  hide() {
+    this.mesh.visible = this.mounts.group.visible = false
+    for (const light of this.lights) light.intensity = 0
+  }
+
+  update(vehicle,camera,target,age,impact,seed,reduced) {
     const u = this.uniforms
-    const ramp = smoothstep(time,0,.85)
-    const tail = 1-smoothstep(time,2.35,2.65)
-    const burst = Math.exp(-(((time-.88)/.12)**2))
-    const strength = (ramp*.78 + burst*.6)*tail
-    u.elapsed.value = time
+    const strength = smoothstep(age,0,.06)
+    // Place the convergence point on the very same screen ray as beam.vert.
+    const lens = camera.projectionMatrix.elements
+    this.focus.set(90*target.x/lens[0],90*target.y/lens[5],-90).applyMatrix4(camera.matrixWorld)
+    this.mounts.group.visible = true
+    this.mounts.update(vehicle,this.focus,strength)
+    this.mesh.visible = age > 0
+    u.elapsed.value = age
+    u.impact.value = impact ? 1 : 0
     u.charge.value = strength
     u.aim.value.copy(target)
     u.phase.value = (seed % 65521) * .001
     u.motion.value = reduced ? 0 : 1
     this.mesh.geometry.instanceCount = reduced ? FIXED : this.count
-    const { body } = vehicle
-    body.updateWorldMatrix(true,false)
     for (let i=0; i<2; ++i) {
       const light = this.lights[i]
-      // Both sources stay in clear view beside the wing mirrors even when
-      // the camera tracks the opposite rear quarter.
-      light.position.set(i ? 1.08 : -1.08,.245,-.36).applyMatrix4(body.matrixWorld)
-      light.intensity = strength*(reduced ? .59 : .94)
+      light.position.copy(this.mounts.tips[i])
+      light.intensity = .055+strength*(reduced ? .36 : .58)
       u.emitters.value[i].copy(light.position).applyMatrix4(camera.matrixWorldInverse)
     }
   }

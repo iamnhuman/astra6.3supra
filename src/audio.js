@@ -164,7 +164,7 @@ export class FlightAudio {
 
   // Synthesis runs outside the frame loop. Seek to the simulation clock
   // whenever sound is enabled mid-shot or a long frame causes clock drift.
-  battle(time,seed) {
+  battle(time,seed,sustain=false) {
     if (!this.enabled || this.paused || !this.ctx) return
     if (time < 0 || time >= 8.45) return this.stopBattle()
     if (seed !== this.battleSeed) {
@@ -194,11 +194,20 @@ export class FlightAudio {
     }
     const ctx = this.ctx
     const now = ctx.currentTime
-    if (!this.battleBuffer || (this.cue && Math.abs(now-this.cue.start-time)<.12)) return
+    if (!this.battleBuffer) return
+    // A miss can be held indefinitely. Only a real hit may play the impact
+    // and breakup, which begin at 1.2 seconds in the synthesized buffer.
+    if (this.cue && this.cue.sustain===sustain &&
+        (sustain || Math.abs(now-this.cue.start-time)<.12)) return
     this.stopBattle()
     const source = ctx.createBufferSource()
     const envelope = gain(this.master,0)
     source.buffer = this.battleBuffer
+    if (sustain) {
+      source.loop = true
+      source.loopStart = 1.025
+      source.loopEnd = 1.19
+    }
     source.connect(envelope)
     source.onended = ()=>{
       source.disconnect()
@@ -207,7 +216,7 @@ export class FlightAudio {
     }
     envelope.gain.setTargetAtTime(1,now,.005)
     source.start(now,time)
-    this.cue = {source,envelope,start:now-time}
+    this.cue = {source,envelope,start:now-time,sustain}
   }
 
   // Keep all envelopes on the simulation clock so pausing, resetting or

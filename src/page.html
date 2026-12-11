@@ -56,7 +56,7 @@
         <div class="cursor"></div>
       </div>
       <nav class="tools" aria-label="Полёт">
-        <button class="round" id="battle" aria-label="Боевой режим" aria-keyshortcuts="G" data-tip="Боевой режим · G" aria-pressed="false"><svg><use href="#i-target"/></svg></button>
+        <button class="round" id="battle" aria-label="Парные лазеры" aria-keyshortcuts="G" data-tip="Лазеры · G" aria-pressed="false"><svg><use href="#i-target"/></svg></button>
         <button class="round" id="camera" aria-label="Камера" data-tip="Камера · C" aria-expanded="false"><svg><use href="#i-camera"/></svg></button>
         <button class="round" id="sound" aria-label="Включить звук" data-tip="Звук · M" aria-pressed="false"><svg><use href="#i-mute"/></svg></button>
         <button class="round" id="settings" aria-label="Выбор Supra и настройки" data-tip="Выбор Supra и настройки"><svg><use href="#i-options"/></svg></button>
@@ -65,9 +65,16 @@
         <div id="cameraList" class="glass" hidden></div>
       </nav>
     </header>
+    <div id="reticle" aria-hidden="true" hidden>
+      <svg viewBox="0 0 48 48">
+        <circle cx="24" cy="24" r="14"/>
+        <path d="M24 2v10m0 24v10M2 24h10m24 0h10"/>
+        <circle cx="24" cy="24" r="1.8" fill="currentColor" stroke="none"/>
+      </svg>
+    </div>
     <div id="weapon" hidden>
-      <button id="fire" aria-keyshortcuts="L"><svg><use href="#i-target"/></svg>Огонь <kbd>L</kbd></button>
-      <output id="phase" role="status" hidden></output>
+      <button id="fire" data-hold="KeyL" aria-keyshortcuts="L"><svg><use href="#i-target"/></svg>Огонь <kbd>L</kbd></button>
+      <output id="phase" role="status"></output>
     </div>
     <div id="entry" hidden>
       <span id="entryLabel" role="status"></span>
@@ -114,7 +121,7 @@
       <p id="currentCar">Toyota Supra A80</p>
       <button class="primary" id="play">Продолжить полёт</button>
       <div class="menu">
-        <button id="combatMode"><span>Включить боевой режим</span><kbd>G</kbd></button>
+        <button id="combatMode"><span>Установить лазеры</span><kbd>G</kbd></button>
         <button id="dive"><span>Войти в атмосферу</span><kbd>B</kbd></button>
         <button data-open="controls">Управление</button>
         <button data-open="options">Выбор Supra и настройки</button>
@@ -165,11 +172,11 @@
     <section id="controls" hidden>
       <h1>Управление</h1>
       <div id="keys"></div>
-      <p class="touch-detail">Левый джойстик меняет направление. Справа расположены стабилизация, форсаж и кнопки тяги. Ведите пальцем по экрану для обзора, двумя пальцами меняйте масштаб. Коснитесь значка прицела и нажмите «Огонь», чтобы выстрелить по Земле.</p>
+      <p class="touch-detail">Левый джойстик меняет направление. Справа расположены стабилизация, форсаж и кнопки тяги. Ведите пальцем по экрану для обзора, двумя пальцами меняйте масштаб. Коснитесь значка прицела, затем ведите пальцем по цели. Лучи следуют за пальцем. «Огонь» повторяет выстрел по прицелу.</p>
       <details>
         <summary>Геймпад</summary>
         <p>Левый стик меняет курс и тангаж, правый вращает камеру. Курки регулируют тягу, верхние бамперы отвечают за крен.</p>
-        <p>Нижняя кнопка включает форсаж, правая выравнивает машину, левая меняет ракурс. Start ставит полёт на паузу.</p>
+        <p>Нижняя кнопка включает форсаж, правая выравнивает машину, левая меняет ракурс. С лазерами правый стик управляет прицелом, верхняя кнопка открывает огонь. Start ставит полёт на паузу.</p>
       </details>
       <button id="understood" class="primary">К полёту</button>
     </section>

@@ -258,7 +258,16 @@ body:has(#entry:not([hidden])) #notice {opacity:0}
 
 #battle[aria-pressed=true] {color:#98ecff; background:#113e55a8; border-color:#9ae9ffbd; box-shadow:0 0 20px #49d9ff30}
 #battle:disabled,#camera:disabled {opacity:.48; cursor:default}
+#space.aiming {cursor:none}
+#reticle {
+  position:absolute; transform:translate(-50%,-50%); width:46px; height:46px;
+  color:#95ecff; pointer-events:none; filter:drop-shadow(0 1px 2px #020811da);
+}
+#reticle svg {width:100%; height:100%; stroke-width:1.6; transition:transform .12s}
+#reticle.locked {color:#ffac68}
+#reticle.firing svg {transform:scale(.8)}
 #weapon {
+  display:flex; flex-direction:column; align-items:flex-end; gap:5px;
   position:absolute; right:max(var(--edge),env(safe-area-inset-right));
   top:calc(var(--pad) + var(--tool) + env(safe-area-inset-top) + 16px);
 }
@@ -270,11 +279,12 @@ body:has(#entry:not([hidden])) #notice {opacity:0}
 #fire svg {width:19px; height:19px}
 #fire kbd {font-size:12px}
 #fire:hover,#fire:active {background:#11394a}
-#phase {border-color:#ff904b8a; background:#1a0f09b8; color:#ffbf92}
+#fire.firing {color:#071a22; background:#a5f3ff}
+#phase {
+  background:#050e19a6; font-size:12px; min-height:0; padding:4px 10px;
+  border:0; text-shadow:0 1px 3px #0009; color:#fff;
+}
 #hud:has(#cameraList:not([hidden])) #weapon {visibility:hidden}
-#hud.firing .instruments,#hud.firing #touch,#hud.firing #compass,
-#hud.firing + #restore + #notice,#hud.firing #entry {display:none}
-#hud.firing {background:none}
 #combatMode {color:#9ceaff}
 @media(max-width:960px) and (min-width:801px) {
   #compass {width:208px; left:41%}
@@ -283,7 +293,7 @@ body:has(#entry:not([hidden])) #notice {opacity:0}
   #fire {flex-direction:column; min-width:48px; padding:8px; font-size:11px; gap:1px; border-radius:15px}
   #fire kbd {display:none}
   #compass {width:min(235px,51vw)}
-  #phase {padding:7px 12px; min-height:35px; font-size:12px}
+  #phase {font-size:11px}
 }
 @media(max-width:395px){
   .tools {gap:4px}

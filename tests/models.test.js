@@ -4,7 +4,7 @@ import * as modules from 'node:module'
 import test from 'node:test'
 import { Box3, PerspectiveCamera, Scene, Texture, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { Flight } from '../src/flight.js'
+import { BREAKUP_START, Flight } from '../src/flight.js'
 import { firstAvailable } from '../src/models.js'
 
 // Give Node the same shader strings as Vite. The geometry and materials are real,
@@ -44,6 +44,21 @@ for (const [id, file] of models) {
       car.body.traverse(node => assert.ok(node.matrixWorld.elements.every(Number.isFinite), node.name))
     }
     checkPose()
+    // Each mesh needs its own resting coordinates, even when opposite
+    // sides of a GLB were originally exported from one source shape.
+    const sample = new Vector3(), decoded = new Vector3()
+    car.fixture.traverse(mesh=>{
+      if (!mesh.material?.isMeshStandardMaterial) return
+      const {position,restPoint} = mesh.geometry.attributes
+      assert.equal(restPoint.count,position.count)
+      const panel = entry.parts.some(p=>p.group===mesh.parent)
+      for (const i of [0,Math.floor(position.count/2),position.count-1]) {
+        sample.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld)
+        decoded.fromBufferAttribute(restPoint,i).multiplyScalar(3)
+        assert.ok(decoded.distanceTo(sample)<.0002,mesh.name)
+        assert.equal(restPoint.getW(i),Number(panel))
+      }
+    })
     if (id==='a80') {
       const {hubs} = car.runningGear
       assert.equal(hubs.length,4)
@@ -74,20 +89,29 @@ for (const [id, file] of models) {
     camera.position.set(5, 2, 5)
     const flight = new Flight()
     flight.toggleDive()
-    let split = false, destroyed = false
+    let heating = false, split = false, destroyed = false
     for (let i = 0; i < 300; i++) {
       flight.update(.1)
       car.body.quaternion.copy(flight.rotation)
       car.update(.1, flight, camera, { turn: 0 }, { reduced: false, cockpit: false })
       entry.update(flight, false)
+      if (flight.heat > .1 && flight.heat < .7) {
+        assert.equal(entry.uniforms.heat.value,flight.heat)
+        assert.ok(entry.effects.visible && !entry.debris.visible)
+        heating = true
+      }
       if (flight.breakup > 0 && flight.breakup < 1 && entry.effects.visible) {
+        assert.ok(entry.debris.visible)
         checkPose()
         split = true
       }
       if (flight.breakup === 1 && !car.fixture.visible) destroyed = true
       if (destroyed && !flight.entering) break
     }
-    assert.ok(split && destroyed && car.fixture.visible && !entry.effects.visible)
+    assert.ok(heating && split && destroyed && car.fixture.visible && !entry.effects.visible)
+    assert.ok(!entry.debris.visible)
+    assert.equal(entry.uniforms.heat.value,0)
+    assert.equal(entry.uniforms.breakup.value,0)
     assert.equal(flight.altitude, 420)
     assert.equal(car.color, 1)
     assert.deepEqual(painted.map(m => m.color.getHex()), finish)
@@ -95,6 +119,56 @@ for (const [id, file] of models) {
     for (const { group, start } of entry.parts) assert.ok(group.position.equals(start))
   })
 }
+
+test('compact reentry uses closed shards, synchronized spark trails and reversible panel motion', {skip}, async t=>{
+  const context = new Proxy({}, {get:()=>()=>context})
+  globalThis.document = {createElement:()=>({getContext:()=>context})}
+  t.after(()=>{ delete globalThis.document })
+  const { Vehicle } = await import('../src/vehicle.js')
+  const { Reentry } = await import('../src/reentry.js')
+  const car = new Vehicle(null,'a70')
+  const entry = new Reentry(car,true)
+  const [shards,trails] = entry.debris.children
+  const {geometry} = shards
+  const {launch,impulse} = geometry.attributes
+  assert.ok(!shards.material.transparent && shards.material.depthWrite)
+  assert.ok(geometry.instanceCount>0 && geometry.instanceCount===launch.count)
+  assert.equal(impulse.count,launch.count)
+  for (const attr of [launch,impulse]) assert.ok(attr.array.every(Number.isFinite))
+  for (const name of ['launch','impulse']) {
+    const attr=trails.geometry.attributes[name]
+    assert.deepEqual(attr.array,geometry.attributes[name].array)
+    assert.equal(attr.count*attr.meshPerAttribute,trails.geometry.instanceCount)
+  }
+  // Every edge of the torn sheet, including its thickness, has two faces.
+  const index=geometry.index.array, edges=new Map()
+  for(let i=0;i<index.length;i+=3) for(let k=0;k<3;k++) {
+    const a=index[i+k],b=index[i+(k+1)%3]
+    const key=[Math.min(a,b),Math.max(a,b)].join(',')
+    edges.set(key,(edges.get(key)||0)+1)
+  }
+  assert.ok(edges.size>0 && [...edges.values()].every(count=>count===2))
+  const flight=new Flight()
+  flight.entering=true
+  flight.update(BREAKUP_START+.16)
+  entry.update(flight,false)
+  const hood=entry.parts[0], rear=entry.parts.at(-1)
+  const distance=hood.group.position.distanceTo(hood.start)
+  assert.ok(distance>0 && rear.group.position.equals(rear.start))
+  entry.update(flight,true)
+  assert.ok(hood.group.position.distanceTo(hood.start)<distance)
+  hood.group.updateMatrix()
+  const paused=hood.group.matrix.clone()
+  entry.update(flight,true)
+  hood.group.updateMatrix()
+  assert.ok(hood.group.matrix.equals(paused))
+  entry.update(flight.reset(),true)
+  assert.ok(!entry.effects.visible && !entry.debris.visible)
+  for(const {group,start} of entry.parts) {
+    assert.ok(group.position.equals(start))
+    assert.equal(group.quaternion.w,1)
+  }
+})
 
 test('switching keeps the pilot, paint and flight state even when an earlier selection loads late', { skip }, async t => {
   const context = new Proxy({}, { get: () => () => context })

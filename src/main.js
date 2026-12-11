@@ -115,15 +115,13 @@ async function run() {
     const body = vehicle.body
     const controls = ui.input.read()
     const entering = flight.entering
-    if (battle.active) battle.advance(dt)
-    else flight.update(dt,controls)
+    flight.update(dt,controls)
     if(!entering && flight.entering) ui.entryView()
     if(entering && !flight.entering) {
       ui.resetView()
       if(!ui.hidden) ui.message('Новый полёт')
     }
     ui.updateEntry(flight)
-    ui.updateBattle()
     body.quaternion.copy(flight.rotation)
     const t = flight.time
     if(!rig.reduced) {
@@ -141,14 +139,15 @@ async function run() {
     rig.update(dt,flight,body,aspect)
     optics.entry(flight,dt)
     space.update(flight,rig,aspect,dt)
-    battle.update(vehicle,rig,aspect,optics)
+    battle.update(dt,vehicle,rig,ui.input.held('KeyL'))
+    ui.updateBattle()
     vehicle.update(dt,flight,cam,controls,rig)
     entry.update(flight,rig.reduced)
-    motes.lines.visible = !rig.reduced && !battle.active
+    motes.lines.visible = !rig.reduced
     if(motes.lines.visible) motes.update(dt,flight,cam)
     if(!ui.hidden) ui.hud.update(flight,space.bearing)
     ui.audio.update(flight,rig.cockpit)
-    ui.audio.battle(battle.time,battle.seed)
+    ui.audio.battle(battle.soundTime,battle.seed,battle.firing && !battle.active)
   }
 
   step(0)
@@ -175,7 +174,7 @@ async function run() {
       wasPaused=ui.paused
       needsUpdate=false
       step(dt)
-      optics.draw(scene,cam,rig.reduced || battle.active ? 0 : flight.boost,battle.background)
+      optics.draw(scene,cam,rig.reduced ? 0 : flight.boost,battle.background)
       if(quality===0 && dt>0) {
         elapsed+=dt
         samples++

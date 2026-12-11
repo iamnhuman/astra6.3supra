@@ -14,22 +14,27 @@ export function padState(pad) {
   return {
     turn:axis(0), pitch:-axis(1), roll:button(5)-button(4),
     throttle:button(7)-button(6), boost:button(0)>.5, stabilize:button(1)>.5,
-    lookX:axis(2), lookY:axis(3), camera:button(2)>.5, pause:button(9)>.5,
+    lookX:axis(2), lookY:axis(3), camera:button(2)>.5, fire:button(3)>.5, pause:button(9)>.5,
   }
 }
 
 export class Input {
-  constructor({surface,rig,action,active}) {
+  constructor({surface,rig,action,active,battle}) {
     this.rig = rig
     this.action = action
     this.active = active
+    this.battle = battle
     this.padIndex = null
     this.pad = null
+    this.padFiring = false
     window.addEventListener('gamepadconnected',({gamepad})=>{
       if(gamepad.mapping==='standard') this.padIndex=gamepad.index
     })
     window.addEventListener('gamepaddisconnected',({gamepad})=>{
-      if(this.padIndex===gamepad.index) this.padIndex=this.pad=null
+      if(this.padIndex===gamepad.index) {
+        this.padIndex=this.pad=null
+        this.setPadFire(false)
+      }
     })
     this.keys = new Set()
     this.fingers = new Map()
@@ -41,6 +46,8 @@ export class Input {
       this.keys.clear()
       pointers.clear()
       this.fingers.clear()
+      battle?.cancelPulse()
+      this.padFiring = false
       if(this.stickPointer != null && stick.hasPointerCapture(this.stickPointer)) {
         stick.releasePointerCapture(this.stickPointer)
       }
@@ -60,12 +67,13 @@ export class Input {
         }
         return
       }
-      if(flightKeys.has(e.code)) {
+      if(flightKeys.has(e.code) || e.code==='KeyL') {
         if(e.code === 'Space' && e.target.matches('button:focus-visible')) return
         e.preventDefault()
-        if(e.repeat && !this.keys.has(e.code)) return
+        if(e.repeat || this.keys.has(e.code)) return
         this.keys.add(e.code)
         this.display()
+        if(e.code==='KeyL') action(e.code)
       } else if (!e.repeat) action(e.code)
     })
     window.addEventListener('keyup',e=>{
@@ -75,17 +83,47 @@ export class Input {
     window.addEventListener('pointerup',()=> {
       if(document.activeElement instanceof HTMLButtonElement) document.activeElement.blur()
     })
+    const aim = e=>{
+      const {left,top,width,height} = surface.getBoundingClientRect()
+      if(width && height) battle.aim(2*(e.clientX-left)/width-1,1-2*(e.clientY-top)/height)
+    }
+    const hold = (id,code)=>{
+      this.fingers.set(id,code)
+      if(code==='KeyL') battle.fire()
+      this.display()
+    }
+    const releasePointer = e=>{
+      pointers.delete(e.pointerId)
+      if (e.type!=='pointerup' && this.fingers.get(e.pointerId)==='KeyL') battle.cancelPulse()
+      if(this.fingers.delete(e.pointerId)) this.display()
+    }
+    const endEvents = ['pointerup','pointercancel','lostpointercapture']
     surface.addEventListener('contextmenu',e=>e.preventDefault())
     surface.addEventListener('pointerdown',e=>{
       if(!active()) return
       surface.setPointerCapture(e.pointerId)
       pointers.set(e.pointerId,e)
+      if(pointers.size>1) {
+        // A pinch ends the one-finger shot, without releasing HUD buttons.
+        for(const id of pointers.keys()) {
+          if (this.fingers.delete(id)) battle.cancelPulse()
+        }
+        this.display()
+      } else if(battle?.armed && e.button===0) {
+        aim(e)
+        hold(e.pointerId,'KeyL')
+      }
     })
     surface.addEventListener('pointermove',e=>{
+      if(!active()) return
       const p = pointers.get(e.pointerId)
-      if(!p) return
+      if(!p) {
+        if(battle?.armed && e.pointerType==='mouse' && !e.buttons) aim(e)
+        return
+      }
       if(pointers.size===1) {
-        rig.drag(e.clientX-p.clientX,e.clientY-p.clientY)
+        if(battle?.armed && (this.fingers.has(e.pointerId) || e.pointerType==='touch')) aim(e)
+        else rig.drag(e.clientX-p.clientX,e.clientY-p.clientY)
       } else {
         const other = Array.from(pointers.values()).find(ref=>ref.pointerId!==e.pointerId)
         const distance = point=>Math.hypot(point.clientX-other.clientX,point.clientY-other.clientY)
@@ -93,23 +131,20 @@ export class Input {
       }
       pointers.set(e.pointerId,e)
     })
-    surface.addEventListener('lostpointercapture',e=>pointers.delete(e.pointerId))
+    for(const type of endEvents) surface.addEventListener(type,releasePointer)
     surface.addEventListener('wheel',e=>{
       if(!active()) return
       e.preventDefault()
       rig.dolly(e.deltaY*(e.deltaMode ? 16 : 1))
     },{passive:false})
-    surface.addEventListener('dblclick',()=>rig.select(rig.index))
+    surface.addEventListener('dblclick',()=>{ if(active() && !battle?.armed) rig.select(rig.index) })
     for(const button of document.querySelectorAll('[data-hold]')) {
       button.addEventListener('pointerdown',e=>{
+        if(!active() || e.button!==0 || (button.dataset.hold==='KeyL' && !battle?.armed)) return
         button.setPointerCapture(e.pointerId)
-        this.fingers.set(e.pointerId,button.dataset.hold)
-        this.display()
+        hold(e.pointerId,button.dataset.hold)
       })
-      button.addEventListener('lostpointercapture',e=>{
-        this.fingers.delete(e.pointerId)
-        this.display()
-      })
+      for(const type of endEvents) button.addEventListener(type,releasePointer)
     }
     const move = e=>{
       if(!stick.hasPointerCapture(e.pointerId)) return
@@ -135,6 +170,7 @@ export class Input {
   }
 
   held(code) {
+    if(code==='KeyL' && this.padFiring) return true
     if(this.keys.has(code)) return true
     for(const key of this.fingers.values()) if(key===code) return true
     return false
@@ -145,15 +181,27 @@ export class Input {
       elem.classList.toggle('pressed',this.held(code)||(code==='ShiftLeft'&&this.held('ShiftRight')))
     }
   }
+  setPadFire(pressed) {
+    if(this.padFiring===pressed) return
+    this.padFiring = pressed
+    if(pressed) this.battle.fire()
+    this.display()
+  }
   pollPad(dt) {
     if(this.padIndex===null) return
     const previous = this.pad
     this.pad = padState(navigator.getGamepads()[this.padIndex])
+    if(!this.pad?.fire || !this.battle?.armed) this.setPadFire(false)
     if(!this.pad) return
     if(this.pad.pause && !previous?.pause) this.action(this.active()?'KeyP':'resume')
     if(!this.active()) return
     if(this.pad.camera && !previous?.camera) this.action('KeyC')
-    this.rig.drag(-this.pad.lookX*dt*390,this.pad.lookY*dt*340)
+    const {lookX,lookY,fire} = this.pad
+    if(this.battle?.armed) {
+      const {x,y} = this.battle.target
+      if(lookX || lookY) this.battle.aim(x+lookX*dt*1.6,y-lookY*dt*1.6)
+      if(fire && !previous?.fire) this.setPadFire(true)
+    } else this.rig.drag(-lookX*dt*390,lookY*dt*340)
   }
   read() {
     const down = key=>this.held(key)

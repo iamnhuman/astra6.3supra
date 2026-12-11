@@ -1,35 +1,41 @@
 attribute vec4 seed;
-uniform float elapsed, heat, breakup;
+uniform float elapsed, heat, breakup, motion;
 varying vec3 vEmission;
 varying vec2 vCorner;
 
-void main(){
-    // Short-lived sparks peel off the shock front. A second group of larger,
-    // incandescent fragments leaves the body only when it breaks up.
-    bool fragment = seed.w > .76;
-    float age = fragment ? (elapsed - 4.5 - seed.x*.95) / (.7 + seed.z*.98)
-                         : fract(elapsed * (1.15+seed.z*1.38) + seed.x);
-    float t = clamp(age,0.,1.);
-    float angle = seed.y * 6.2831853;
+void main() {
+    float phase = elapsed*motion;
+    float angle = seed.y*6.2831853;
     vec2 dir = vec2(cos(angle),sin(angle));
-    float r = fragment ? .25 + t*(1.4+seed.w*2.9) : .89 + .22*seed.z + t*(.5+seed.w*2.);
-    float z = fragment ? (seed.x-.5)*4.2 + t*(2.+6.*seed.z) : -2.2 + t*(4.2+seed.w*12.);
-    vec3 p = vec3(dir*vec2(1.,.7)*r,z);
-    p.y += sin(t*7.+angle)*.1*t - .16;
-    vec3 velocity = vec3(dir*(fragment ? 2.8 : .6),fragment ? 4.7 : 9.);
-    vec4 v = modelViewMatrix*vec4(p,1.);
-    vec2 tangent = (modelViewMatrix*vec4(velocity,0.)).xy;
-    tangent = normalize(tangent+vec2(.0001));
-    float h = fragment ? .045+seed.z*.14 : .038+seed.z*.19;
-    float w = fragment ? h*.4 : .004+seed.w*.01;
-    if (fragment) {
-        float spin = t*(seed.y*15.+5.);
-        tangent = mat2(cos(spin),sin(spin),-sin(spin),cos(spin))*tangent;
-    }
-    v.xy += (h*position.y*tangent + w*position.x*vec2(-tangent.y,tangent.x))*(1.-.7*t);
-    float intensity = smoothstep(0.,.1,t)*(1.-smoothstep(.45,1.,t));
-    intensity *= fragment ? 1. : heat*(1.-breakup);
-    vEmission = mix(vec3(4.,1.8,.24),vec3(1.8,.045,.003),t)*intensity;
+    vec3 p, velocity;
+    float power, t;
+#ifdef TRAIL
+    // Sample the shard a short time ago. Fine droplets lose speed to the
+    // airstream sooner, leaving an accelerating tail along its curved track.
+    float age = elapsed-launch.w;
+    t = fract(phase*(2.1+seed.z*1.6)+seed.x);
+    float lag = t*(.22+.24*seed.w);
+    float birth = age-lag;
+    velocity = vec3(dir*(.13+.63*seed.z),3.4+4.7*seed.w);
+    p = trajectory(max(0.,birth)*motion) + velocity*lag*motion;
+    power = smoothstep(0.,.06,birth)*(1.-smoothstep(.44,1.,birth/impulse.w));
+#else
+    // Ramp up from the bow shock, then thin out as the vehicle separates.
+    t = fract(phase*(1.15+seed.z*1.38)+seed.x);
+    vec2 normalXY = dir*vec2(1.,.7);
+    float drift = .43+1.7*seed.w;
+    velocity = vec3(normalXY*drift,5.+seed.w*11.);
+    p = vec3(normalXY*(.85+.25*seed.z),-2.22) + velocity*t;
+    p.y += sin(t*7.+angle)*.084*t-.16;
+    power = heat*(1.-breakup);
+#endif
+    vec4 view = modelViewMatrix*vec4(p,1.);
+    vec2 tangent = normalize((modelViewMatrix*vec4(velocity,0.)).xy+vec2(.0001));
+    float h = (.038+.19*seed.z)*motion;
+    float w = .004+.008*seed.w;
+    view.xy += (h*position.y*tangent+w*position.x*vec2(-tangent.y,tangent.x))*(1.-.64*t);
+    power *= smoothstep(0.,.09,t)*(1.-smoothstep(.36,1.,t))*(.44+.56*motion);
+    vEmission = mix(vec3(4.3,1.84,.32),vec3(1.41,.042,.003),t)*power;
     vCorner = position.xy;
-    gl_Position = projectionMatrix*v;
+    gl_Position = projectionMatrix*view;
 }

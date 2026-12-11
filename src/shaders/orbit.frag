@@ -70,12 +70,30 @@ vec2 shellUv(vec3 ray, float h, float inner, float km) {
     float t = -h*ray.y - sqrt(max(0.,inner+(r-1.)*(r+1.)));
     return sphereUv(earthBasis*((vec3(0.,h,0.)+ray*t)/r));
 }
-float cloudBank(vec2 st) {
-    float c = texture2D(clouds,st,-.32).r;
-    float billow = texture2D(clouds,st*vec2(9.,7.)+vec2(.34,-.12)).r;
-    float wisps = texture2D(clouds,st.yx*vec2(19.,41.)).r;
-    c += c*(1.-c)*((billow-.32)*1.05+(wisps-.32)*.73);
-    return smoothstep(.058,.9,c);
+float cloudMap(vec2 st) {
+    // Remove whole turns at the antimeridian before selecting a mip level.
+    vec2 dx = dFdx(st), dy = dFdy(st);
+    return textureGrad(clouds,st,dx-round(dx),dy-round(dy)).r;
+}
+float cloudTile(vec2 st) {
+    // Opposite polar caps in the weather map have very different brightness.
+    // Crossfade between two temperate belts before either reaches a pole.
+    float belt = .5-abs(fract(st.y)-.5);
+    return mix(cloudMap(st+vec2(.37,.5)),cloudMap(st),smoothstep(.13,.37,belt));
+}
+float cloudBank(vec2 st, bool detail) {
+    float weather = cloudMap(vec2(st.x,clamp(st.y,.004,.996)));
+    // Rotate the detail in the 2:1 map. Whole turns along longitude keep
+    // the eddies continuous where the two sides of the globe meet.
+    vec2 flow = mat2(6.,-8.,2.,6.)*st + vec2(.117,.37) + weather*vec2(.006,-.009);
+    float cells = cloudTile(flow);
+    float cover = weather*(.53+1.18*cells)+.29*cells-.04;
+    if (detail) {
+        vec2 curls = mat2(17.,19.,-4.75,17.)*st + vec2(.37,.025);
+        float tufts = cloudTile(curls+vec2(.009*cells,.006*weather));
+        cover += (tufts-.21)*(.18+.37*weather);
+    }
+    return smoothstep(.145,.705,cover);
 }
 
 // Individual pools of amber light sit inside the satellite radiance mask.
@@ -132,11 +150,12 @@ vec3 planetAt(vec3 n, vec3 ray, float h, float inner, float sunAngle) {
     float incidence = clamp(dot(rocky,earthBasis*light),.0,1.);
 
     // Narrow shelves trace the shore. Long wave fronts break up the sun path.
+    bool detail = fineDetail && !probe && splitTime < 0.;
     float deep = texture2D(oceans,uv,2.9).r;
     float shelf = smoothstep(.01,.75,1.-deep);
     vec2 swellUV = uv*vec2(12.,9.);
-    float swell = texture2D(clouds,swellUV).r;
-    float capillary = texture2D(clouds,uv.yx*vec2(49.,130.)+swell*.006).r;
+    float swell = cloudTile(swellUV);
+    float capillary = detail ? cloudTile(uv.yx*vec2(49.,130.)+swell*.006) : swell;
     vec3 sea = mix(vec3(.003,.021,.084),vec3(.009,.168,.218),shelf);
     sea *= .82+.30*swell+.12*capillary;
     float glimmer = clamp(dot(reflect(ray,n),light),0.,1.);
@@ -147,34 +166,40 @@ vec3 planetAt(vec3 n, vec3 ray, float h, float inner, float sunAngle) {
     vec3 surface = albedo*brightness + solar*glint*water*(.6+.6*horizon);
 
     vec2 drift = vec2(cloudPhase+clockTime*.000004,0.);
-    vec2 cuv = (splitTime >= 0. ? uv : shellUv(ray,h,inner,4.4))+drift;
-    float density = cloudBank(cuv);
+    vec2 cuv = (splitTime >= 0. ? uv : shellUv(ray,h,inner,2.7))+drift;
+    float body = cloudBank(cuv,detail);
     vec3 sunLocal = earthBasis*light;
     vec2 offset = vec2(dot(sunLocal,east)/max(.14,length(local.xz)),
         2.*dot(sunLocal,cross(local,east)))/PI2;
-    // The slant of the solar ray controls both the shadow offset and the
-    // distance between a sunlit rim and the blue side of a cloud tower.
-    vec2 lightStep = offset*(6./EARTH);
-    vec2 shadowUV = uv+drift+lightStep/max(noon,.13);
-    float shadow = cloudBank(shadowUV);
-    float front = cloudBank(cuv+lightStep);
-    float relief = density-front;
+    // A low sun displaces the cast shadow much farther than the shaded
+    // side of a tower. Omit the smallest tufts from both shadow samples.
+    vec2 lightStep = offset*(4.2/EARTH);
+    float shadow = cloudBank(uv+drift+lightStep/max(noon,.13),false);
+    float front = cloudBank(cuv+lightStep,false);
+    float elevation = sqrt(clamp(noon+.055,0.,1.));
+    vec3 diffuse = mix(vec3(.054,.11,.215),vec3(.29,.415,.57),elevation);
+    vec3 direct = mix(vec3(1.46,.52,.215),vec3(1.1,1.075,1.04),smoothstep(-.02,.27,noon));
+    direct *= .32+.85*elevation;
+    float exposure = clamp(.32+.4*body+.82*(body-front),.02,1.);
+    float density = body*(detail ? .81 : .93);
+    surface *= 1.-vec3(.56,.49,.38)*shadow;
+    surface = mix(surface,mix(diffuse,direct,exposure),density);
     float high = 0.;
-    if (fineDetail && !probe && splitTime < 0.) {
+    if (detail) {
+        // Parallax exposes the blue base under the sunlit upper lobes.
+        vec2 topUV = shellUv(ray,h,inner,5.8)+drift;
+        float top = cloudBank(topUV,true);
+        float crown = .82*smoothstep(.36,.94,top);
+        float rim = clamp(.45+.48*top+.74*(top-front),.08,1.);
+        surface = mix(surface,mix(diffuse,direct,rim),crown);
+        density += (1.-density)*crown;
+
         vec2 cirrusUV = shellUv(ray,h,inner,11.)+drift+vec2(clockTime*.000002,0.);
-        float veil = texture2D(clouds,cirrusUV).r;
-        float strands = texture2D(clouds,cirrusUV*vec2(12.,35.)+.012*veil).r;
-        high = smoothstep(.19,.83,veil)*(.09+.31*strands);
-        float crests = density-cloudBank(cuv+lightStep*.28);
-        relief += .72*crests;
+        float veil = cloudMap(vec2(cirrusUV.x,clamp(cirrusUV.y,.004,.996)));
+        float strands = cloudTile(mat2(5.,-17.,2.,26.)*cirrusUV+.008*veil);
+        high = smoothstep(.20,.79,veil)*(.022+.29*strands);
+        surface = mix(surface,mix(diffuse,direct,.8),high);
     }
-    vec3 scattered = vec3(.16,.31,.60);
-    vec3 cloudColor = mix(scattered,vec3(1.,.995,.978),sqrt(clamp(noon+.06,.0,1.)));
-    cloudColor *= clamp(.71+.49*density+.53*relief,.35,1.57);
-    cloudColor *= mix(vec3(1.82,.61,.29),vec3(1.),smoothstep(-.02,.26,noon));
-    surface *= 1.-.61*shadow;
-    surface = mix(surface,cloudColor,density*.978);
-    surface = mix(surface,vec3(.84,.92,1.05)*(.58+.5*day),high);
     vec3 lights = cities(city,uv,weight.y,water);
     vec3 dark = albedo*vec3(.018,.048,.10) + (density+.7*high)*vec3(.005,.011,.024);
     dark += lights*(1.-.69*density)*(1.-high*.52);
@@ -217,6 +242,7 @@ vec3 environment(vec3 ray) {
 }
 
 #ifdef FRACTURE
+uniform mat3 impactBasis;
 varying vec3 vSource, vPoint, vSide;
 varying float vCrust, vEdge;
 void main() {
@@ -238,19 +264,19 @@ void main() {
     vec3 lava = vec3(1.,.118,.009)+vec3(.0,.38,.055)*pow(noise,2.);
     vec3 color;
     if (vCrust > .5) {
-        vec3 n = normalize(original);
+        vec3 n = normalize(impactBasis * original);
         vec3 surf = planetAt(n,ray,h,0.,distance(ray,sun));
         float separation = smoothstep(1.68,3.9,t);
         surf *= mix(1.,.28+.6*max(dot(normalize(vSide),sun),0.),separation);
-        float px = max(.001,fwidth(vEdge));
-        float width = (.0014+.006*noise+.008*flash)*smoothstep(0.,1.3,t);
+        float px = max(.0001,fwidth(vEdge));
+        float width = (.00025+.002*noise+.005*flash)*smoothstep(0.,1.2,t);
         float hot = 1.-smoothstep(width,width+px,vEdge);
-        float halo = exp(-vEdge*(47.-23.*noise));
-        float rim = exp(-abs(t-arrival)*7.);
+        float halo = exp(-vEdge*(134.-53.*noise));
+        float rim = exp(-abs(t-arrival)*16.);
         color = surf + lava*spread*cooling*(hot*(3.8+7.*flash)+halo*(.4+.95*noise));
-        color += vec3(.48,.82,1.)*rim*1.9;
+        color += vec3(.48,.82,1.)*rim*.64;
         color += vec3(1.,.38,.09)*flash*(.22+1.4*halo);
-        color += vec3(.35,.85,1.)*6.*exp(-wave*12.)*(1.-smoothstep(.7,1.95,t));
+        color += vec3(.35,.85,1.)*3.1*exp(-wave*92.)*(1.-smoothstep(.7,1.95,t));
     } else {
         // Freshly exposed rock cools from the outer rim toward the mantle.
         float a = max(.0,1.-depth);
@@ -278,6 +304,7 @@ void main() {
     float sunAngle = distance(ray,sun);
     float aa = max(.0001,fwidth(limb)*.65);
     vec3 color = vec3(.0);
+    vec3 cleared = vec3(0.);
     if (splitTime >= 0.) {
         // The solid planet is now rendered by the individual moving cells.
         // The outward pressure front and hot interior sit behind those cells.
@@ -290,8 +317,11 @@ void main() {
         corona += vec3(1.,.63,.35)*smoothstep(.05,.38,t)*exp(-t*1.4-front*59.)*4.8;
         float hot = smoothstep(1.3,1.82,splitTime)*exp(-t*.77);
         corona += vec3(1.,.245,.042)*hot*(2.3*exp(-1.9*r)+5.*exp(-8.*r));
-        gl_FragColor = vec4(space(ray,sunAngle)+corona,1.);
-        return;
+        cleared = space(ray,sunAngle) + corona*smoothstep(-.1,.08,-ray.y);
+        if (splitTime < 5.6) {
+            gl_FragColor = vec4(cleared,1.);
+            return;
+        }
     }
     if (limb > -aa) {
         color = space(ray,sunAngle);
@@ -318,6 +348,7 @@ void main() {
         color = mix(color,haze*(.6+.66*path),veil);
         color += depth*solar*day*exp(-sunAngle*3.5)*.29;
     }
+    if (splitTime >= 0.) color = mix(cleared,color,smoothstep(5.6,7.2,splitTime));
     gl_FragColor = vec4(color,1.);
 }
 #endif

@@ -43,7 +43,7 @@ void main() {
         rgb = pearl*9.*bell(r*10.) + ice*(3.6*exp(-r*5.7)+1.24*spokes);
         rgb += ice*flare*1.87 + violet*(.27*exp(-r*3.5)+crown);
         if(kind == 2) {
-            float t = max(0.,elapsed-1.2);
+            float t = max(0.,elapsed-.085);
             float shock = (1.-exp(-t*4.))*.88;
             float ring = bell((r-shock)/(.008+.033*shock))*exp(-t*4.);
             rgb *= .44+1.27*exp(-t*5.);

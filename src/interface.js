@@ -10,7 +10,7 @@ const keys = [
   ['Тяга и торможение','W','S'],['Поворот','A','D'],['Нос вверх или вниз','↑','↓'],
   ['Крен','Q','E'],['Форсаж','Shift'],['Автоспуск в атмосферу','B'],['Стабилизация','Пробел'],['Смена камеры','C'],
   ['Supra A70, A80, A90','1','2','3'],
-  ['Боевой режим','G'],['Огонь','L'],
+  ['Лазеры на машине','G'],['Огонь','ЛКМ','L'],['Обзор с лазерами','ПКМ'],
   ['Обзор','Мышь'],['Масштаб','Колесо'],['Звук','M'],['Интерфейс','H'],
   ['Сброс полёта','R'],['Пауза','P'],['Подсказки','?'],
 ]
@@ -49,7 +49,7 @@ export class Interface {
       $('#camera').setAttribute('aria-expanded','false')
     }
     const camera = i=>{
-      if(flight.entering || battle.active) return
+      if(flight.entering) return
       rig.select(i)
       mark(menu,i)
       closeCameras()
@@ -95,12 +95,11 @@ export class Interface {
     const currentCar = $('#currentCar')
     const pause = page=>{
       closeCameras()
-      $('#dive').hidden=flight.entering || battle.active
+      $('#dive').hidden=flight.entering
       $('#combatMode').hidden=flight.entering || flight.diving
-      $('#combatMode span').textContent=battle.armed?'Выключить боевой режим':'Включить боевой режим'
-      for (const button of buttons) button.disabled=flight.entering || battle.active
+      $('#combatMode span').textContent=battle.armed?'Убрать лазеры':'Установить лазеры'
+      for (const button of buttons) button.disabled=flight.entering
       if (flight.entering) status.textContent='После возврата на орбиту'
-      else if (battle.active) status.textContent='После выстрела'
       else if (!models.querySelector('[aria-busy]')) status.textContent=currentCar.textContent
       $('#dive span').textContent=flight.diving?'Отменить спуск':'Войти в атмосферу'
       this.input.clear()
@@ -152,74 +151,65 @@ export class Interface {
     }
     $('#reset').onclick=reset
     const dive = ()=>{
-      if (flight.entering || battle.active) return
-      battle.armed=false
+      if (flight.entering) return
+      battle.reset()
       flight.toggleDive()
       resume()
       if (!flight.diving && !this.hidden) this.message('Автоспуск отключён')
     }
     $('#dive').onclick=dive
     this.entryView = ()=>{
-      battle.armed=false
+      battle.reset()
       closeCameras()
       rig.select(0)
       mark(menu,0)
     }
     const mode = $('#battle'), trigger = $('#fire'), phase = $('#phase')
-    const combatHud = $('#weapon'), hud = $('#hud')
-    let cockpitBeforeShot = false, lastBattleState = ''
+    const weapon = $('#weapon'), reticle = $('#reticle')
     const toggleBattle = ()=>{
       if (flight.entering || flight.diving) return
       closeCameras()
       battle.armed = !battle.armed
-      if (!battle.armed) battle.reset()
+      if (battle.armed && !this.hidden) {
+        this.message(matchMedia('(pointer:coarse)').matches
+          ? 'Ведите пальцем по цели для стрельбы'
+          : 'ЛКМ · Стрелять   /   ПКМ · Обзор')
+      }
       this.updateBattle()
       redraw()
     }
     const fire = ()=>{
-      if (!battle.armed) {
-        if (!flight.entering && !flight.diving) this.message('Сначала включите боевой режим · G')
-        return
-      }
-      if (battle.active || flight.entering || flight.diving) return
-      this.input.clear()
-      closeCameras()
-      cockpitBeforeShot = rig.cockpit
-      if (rig.cockpit) {
-        rig.select(1,true)
-        mark(menu,1)
-      }
-      battle.fire()
-      this.updateBattle()
+      if (flight.entering || flight.diving) return
+      if (!battle.fire()) this.message('Включите лазеры · G')
     }
+    let previousState = ''
     this.updateBattle = ()=>{
-      const {time,armed,active} = battle
-      const label = time<0?'':time<.85?'Заряд':time<1.2?'Выстрел':time<2.9?'Разлом':
-        time<7.77?'Разрушение Земли':'Возврат на орбиту'
-      const state = label+' '+armed+' '+flight.entering+' '+flight.diving+' '+battle.returning
-      if (state===lastBattleState) return
-      lastBattleState=state
-      if (cockpitBeforeShot && (battle.returning || !active)) {
-        cockpitBeforeShot=false
-        if (rig.index===1) {
-          rig.select(3,true)
-          mark(menu,3)
-        }
+      const {armed,active,time,onEarth,target,firing} = battle
+      if (armed) {
+        reticle.style.left = (target.x+1)*50 + '%'
+        reticle.style.top = (1-target.y)*50 + '%'
       }
-      if (label!==phase.textContent) phase.textContent=label
-      mode.disabled=flight.entering || flight.diving
-      if (mode.getAttribute('aria-pressed')!==String(armed)) mode.setAttribute('aria-pressed',String(armed))
-      combatHud.hidden=!armed
-      trigger.hidden=active
-      phase.hidden=!active
-      hud.classList.toggle('firing',active)
-      this.cameraButton.disabled=active || flight.entering
+      const label = active ? (time<1.7?'Разлом':time<5.6?'Обломки':'Восстановление')
+        : onEarth ? 'Земля' : 'Космос'
+      const state = [label,armed,firing,flight.entering,flight.diving,this.hidden].join()
+      if (state === previousState) return
+      previousState = state
+      mode.disabled = flight.entering || flight.diving
+      mode.setAttribute('aria-pressed',String(armed))
+      weapon.hidden = reticle.hidden = !armed
+      surface.classList.toggle('aiming',armed && !this.hidden)
+      reticle.classList.toggle('locked',onEarth)
+      reticle.classList.toggle('firing',firing)
+      trigger.classList.toggle('firing',firing)
+      phase.textContent = label
+      this.cameraButton.disabled = flight.entering
     }
     mode.onclick=toggleBattle
-    trigger.onclick=fire
+    // Pointer press is handled by Input, keyboard / accessibility clicks here.
+    trigger.onclick=event=>{ if (!event.detail) fire() }
     $('#combatMode').onclick=()=>{toggleBattle();resume()}
     const chooseCar = async (index,fromPanel=false)=>{
-      if (flight.entering || battle.active) return
+      if (flight.entering) return
       const button = buttons[index]
       const {model,name} = button.dataset
       for (const other of buttons) other.removeAttribute('aria-busy')
@@ -297,7 +287,7 @@ export class Interface {
         case 'Slash': pause('controls'); break
       }
     }
-    this.input = new Input({surface,rig,action,active:()=>this.ready&&!this.paused})
+    this.input = new Input({surface,rig,battle,action,active:()=>this.ready&&!this.paused})
     document.addEventListener('visibilitychange',()=>{
       this.input.clear()
       this.audio.setPaused(this.paused||document.hidden)

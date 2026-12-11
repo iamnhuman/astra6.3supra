@@ -15,5 +15,5 @@ void main() {
     // Project against the same virtual camera and FOV as the orbital shader.
     vec3 eye = (vPoint-vec3(0.,1.+heightKm/6371.,0.))*skyBasis;
     float w = -eye.z;
-    gl_Position = vec4(eye.xy/extent,1.002*w-.08,w);
+    gl_Position = vec4(eye.xy/extent,1.0002*w-.002,w);
 }

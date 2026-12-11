@@ -1,5 +1,5 @@
 import {
-  DoubleSide, Euler, IcosahedronGeometry, InstancedBufferGeometry, MathUtils, Matrix4,
+  DoubleSide, IcosahedronGeometry, InstancedBufferGeometry, MathUtils, Matrix3, Matrix4,
   Mesh, Quaternion, Scene, ShaderMaterial, Vector2, Vector3,
 } from 'three'
 import { Beam } from './beam.js'
@@ -9,11 +9,26 @@ import crustFragment from './shaders/orbit.frag?raw'
 import chipVertex from './shaders/ejecta.vert?raw'
 import chipFragment from './shaders/ejecta.frag?raw'
 
-const { smoothstep, lerp } = MathUtils
-const IMPACT = 1.2, CUT = 8.42, END = 9.6
-const euler = new Euler(0,0,0,'YXZ')
-const cameraRotation = new Quaternion(), skyRotation = new Quaternion()
-const basis = new Matrix4(), forward = new Vector3()
+const UP = new Vector3(0,1,0)
+const frame = new Matrix4()
+const rotation = new Quaternion()
+const END = 7.2
+const HIT_DELAY = .32
+const PULSE = .52
+
+// Use the same lens, local tangent frame, and Earth radius as orbit.frag.
+// A ray above the visible limb (or facing away from Earth) never strikes it.
+export function surfaceHit(target, uniforms, point) {
+  const {extent,skyBasis,heightKm} = uniforms
+  const height = 1 + heightKm.value/6371
+  point.set(target.x*extent.value.x,target.y*extent.value.y,-1)
+    .normalize().applyMatrix3(skyBasis.value)
+  const d = -height*point.y
+  const disc = d*d-(height-1)*(height+1)
+  if (d <= 0 || disc < 0) return false
+  point.multiplyScalar(d-Math.sqrt(disc)).addScaledVector(UP,height).normalize()
+  return true
+}
 
 export class Battle {
   constructor(scene, space, small) {
@@ -23,10 +38,14 @@ export class Battle {
     this.small = small
     this.space = space
     this.beam = new Beam(scene,small)
-    this.target = new Vector2()
+    this.target = new Vector2(.22,-.46)
+    this.point = new Vector3()
+    this.strike = new Quaternion()
+    this.onEarth = false
+    this.pulse = this.contact = this.duration = 0
     this.backdrop = new Scene()
     this.chunks = null
-    const uniforms = space.uniforms
+    const uniforms = {...space.uniforms, impactBasis:{value:new Matrix3()}}
     const background = new Mesh(space.dome.geometry,space.mat)
     background.frustumCulled = false
     background.renderOrder = -1000
@@ -47,21 +66,41 @@ export class Battle {
   }
 
   get active() { return this.time >= 0 }
-  get returning() { return this.time >= CUT }
-  get background() { return this.time >= IMPACT && this.time < CUT ? this.backdrop : null }
+  get background() { return this.active ? this.backdrop : null }
+  get firing() { return this.duration > 0 }
+  get soundTime() {
+    if (this.active) return 1.2 + this.time
+    return this.firing ? .85 + Math.min(this.duration,.33) : -1
+  }
+
+  aim(x,y) {
+    this.target.set(MathUtils.clamp(x,-1,1),MathUtils.clamp(y,-1,1))
+  }
 
   fire() {
-    if (!this.armed || this.active) return false
-    const seed = crypto.getRandomValues(new Uint32Array(1))[0]
-    this.seed = seed===this.seed ? (seed+1)>>>0 : seed
+    if (!this.armed) return false
+    this.pulse = PULSE
+    return true
+  }
+
+  cancelPulse() {
+    this.pulse = this.duration = this.contact = 0
+  }
+
+  split() {
+    // Align the common vertex of the fracture cells with the exact strike.
+    // Keep it anchored to that geographic location while flight continues.
+    const u = this.space.uniforms
+    this.strike.setFromUnitVectors(UP,this.point)
+    rotation.setFromRotationMatrix(frame.setFromMatrix3(u.earthBasis.value))
+    this.strike.premultiply(rotation)
     this.chunks = new Fracture(this.seed,this.material,this.small)
     for (const piece of this.chunks.root.children) piece.frustumCulled = false
     this.backdrop.add(this.chunks.root)
     this.time = 0
-    return true
   }
 
-  reset() {
+  restore() {
     if (this.chunks) {
       this.backdrop.remove(this.chunks.root)
       this.chunks.dispose()
@@ -70,65 +109,59 @@ export class Battle {
     this.time = -1
     this.space.dome.visible = true
     this.space.uniforms.splitTime.value = -1
-    this.beam.update(-1)
   }
 
-  advance(dt) {
-    if (!this.active) return
-    this.time += dt
-    if (this.time >= END) this.reset()
+  reset() {
+    this.restore()
+    this.armed = this.onEarth = false
+    this.cancelPulse()
+    this.beam.hide()
   }
 
-  // Move two cameras together: a metre-scale chase camera and a planet-scale
-  // view whose centre maps to the beam's point of convergence on the screen.
-  update(vehicle,rig,aspect,optics) {
-    const t = this.time
-    if (t < 0) return
+  update(dt,vehicle,rig,held) {
     const space = this.space, u = space.uniforms
-    const fade = smoothstep(t,7.77,CUT)*(1-smoothstep(t,CUT,9.5))
-    optics.finish.uniforms.blackout.value = fade
-    const split = this.background !== null
-    space.dome.visible = !split
-    u.splitTime.value = split ? t-IMPACT : -1
-    if (t >= CUT) return
-
-    const cam = rig.camera
-    const motion = rig.reduced ? 0 : 1
-    const start = rig.reduced ? 1 : smoothstep(t,0,.84)
-    const orbit = smoothstep(t,2.5,7.8)*motion
-    const side = this.seed%2 ? 1 : -1
-    const az = side*(.18+.57*orbit)
-    const impact = Math.exp(-Math.abs(t-3.02)*3.1)
-    const roll = (.034*side+.016*impact*Math.sin(t*42))*motion
-    cameraRotation.setFromEuler(euler.set(-.31-.12*orbit,az,roll)).premultiply(vehicle.body.quaternion)
-    cam.quaternion.slerp(cameraRotation,start)
-    const dist = lerp(cam.position.distanceTo(vehicle.body.position),Math.max(11.6,7.7/aspect)+orbit*1.6,start)
-    cam.position.set(0,start*.156*dist,dist).applyQuaternion(cam.quaternion).add(vehicle.body.position)
-    cam.fov = lerp(cam.fov,32,start)
-    cam.updateProjectionMatrix()
-    cam.updateMatrixWorld()
-
-    const vf = .58
-    const focus = .15
-    const radius = (.56-.075*orbit)*Math.min(1,aspect)
-    const height = Math.hypot(1,1/(vf*radius))
-    const sway = .025*impact*motion*Math.sin(t*37)
-    skyRotation.setFromEuler(euler.set(-Math.PI/2-Math.atan(vf*focus)+sway,
-      .64+side*.32*orbit,.048*side*orbit))
-    skyRotation.slerp(rig.sky,1-start)
-    u.skyBasis.value.setFromMatrix4(basis.makeRotationFromQuaternion(skyRotation))
-    u.extent.value.lerp(this.target.set(vf*aspect,vf),start)
-    u.heightKm.value = lerp(u.heightKm.value,6371*(height-1),start)
-    forward.set(0,-1,0).applyQuaternion(skyRotation.invert())
-    this.target.set(-forward.x/(forward.z*u.extent.value.x),-forward.y/(forward.z*u.extent.value.y))
-    if (t < .84) this.target.set(0,focus)
-    this.beam.update(t,vehicle,cam,this.target,this.seed,rig.reduced)
-    if (split) {
-      u.splitSeed.value = (this.seed%65521)*.01
-      this.chunks.update(t-IMPACT)
-      this.debris.visible = t>2.85 && !rig.reduced
-      space.rim.color.setHex(0xff661c)
-      space.rim.intensity += 6.8*impact+1.4*smoothstep(t,2.8,3.8)
+    if (this.active) {
+      this.time += dt
+      if (this.time >= END) {
+        this.restore()
+        this.duration = 0
+      }
     }
+    if (!this.armed) this.cancelPulse()
+    const shooting = this.armed && (held || this.pulse>0)
+    if (shooting && !this.firing && !this.active) {
+      const seed = crypto.getRandomValues(new Uint32Array(1))[0]
+      this.seed = seed === this.seed ? (seed+1)>>>0 : seed
+    }
+    this.pulse = Math.max(0,this.pulse-dt)
+    this.duration = shooting ? this.duration+dt : 0
+    this.onEarth = this.armed && !this.active && surfaceHit(this.target,u,this.point)
+    this.contact = this.firing && this.onEarth ? this.contact + dt : 0
+    if (this.contact >= HIT_DELAY) this.split()
+
+    if (this.armed) {
+      const impact = this.onEarth || (this.active && this.time < .12)
+      this.beam.update(vehicle,rig.camera,this.target,this.duration,impact,this.seed,rig.reduced)
+    } else this.beam.hide()
+
+    if (!this.active) return
+    const t = this.time
+    space.dome.visible = false
+    u.splitTime.value = t
+    u.splitSeed.value = (this.seed%65521)*.01
+    const root = this.chunks.root
+    rotation.setFromRotationMatrix(frame.setFromMatrix3(u.earthBasis.value))
+    root.quaternion.copy(rotation).invert().multiply(this.strike)
+    this.material.uniforms.impactBasis.value.setFromMatrix4(frame.makeRotationFromQuaternion(root.quaternion))
+    this.chunks.update(t)
+    // Debris recedes while the surface coalesces. The pilot and sky camera
+    // never leave their normal orbit, including when looking away from Earth.
+    const shrink = 1-MathUtils.smoothstep(t,4.25,6.35)
+    for (const part of this.chunks.parts) part.mesh.scale.setScalar(shrink)
+    root.visible = shrink > 0
+    this.debris.visible = t>1.65 && t<6.35 && !rig.reduced
+    const flash = Math.exp(-Math.abs(t-1.82)*3.1)
+    space.rim.color.setHex(0xff661c)
+    space.rim.intensity += (rig.reduced ? 1 : 4.5)*flash
   }
 }
