@@ -3,7 +3,7 @@ import { paints } from './vehicle.js'
 import { HUD } from './hud.js'
 import { Input } from './input.js'
 import { FlightAudio } from './audio.js'
-import { BREAKUP_START, ENTRY_ALTITUDE } from './flight.js'
+import { FIRST_PANEL_RELEASE, BURNOUT, ENTRY_ALTITUDE } from './flight.js'
 
 const $ = selector=>document.querySelector(selector)
 const keys = [
@@ -165,15 +165,15 @@ export class Interface {
       mark(menu,0)
     }
     const mode = $('#battle'), trigger = $('#fire'), phase = $('#phase')
-    const weapon = $('#weapon'), reticle = $('#reticle')
+    const weapon = $('#weapon'), reticle = $('#reticle'), stress = $('#stress')
     const toggleBattle = ()=>{
       if (flight.entering || flight.diving) return
       closeCameras()
       battle.armed = !battle.armed
       if (battle.armed && !this.hidden) {
         this.message(matchMedia('(pointer:coarse)').matches
-          ? 'Ведите пальцем по цели для стрельбы'
-          : 'ЛКМ · Стрелять   /   ПКМ · Обзор')
+          ? 'Для раскола удерживайте палец на цели'
+          : 'Для раскола удерживайте ЛКМ на цели · ПКМ для обзора')
       }
       this.updateBattle()
       redraw()
@@ -185,12 +185,14 @@ export class Interface {
     let previousState = ''
     this.updateBattle = ()=>{
       const {armed,active,time,onEarth,target,firing} = battle
+      const load = active ? 0 : Math.ceil(battle.damage.focus*100)
       if (armed) {
         reticle.style.left = (target.x+1)*50 + '%'
         reticle.style.top = (1-target.y)*50 + '%'
+        stress.setAttribute('stroke-dasharray',load+' 100')
       }
       const label = active ? (time<1.7?'Разлом':time<5.6?'Обломки':'Восстановление')
-        : onEarth ? 'Земля' : 'Космос'
+        : onEarth ? (load?'Повреждение '+load+'%':'Земля') : 'Космос'
       const state = [label,armed,firing,flight.entering,flight.diving,this.hidden].join()
       if (state === previousState) return
       previousState = state
@@ -298,7 +300,7 @@ export class Interface {
     const active = flight.entering || approach
     if (this.entry.hidden === active) this.entry.hidden = !active
     if (!active) return
-    const stage = flight.breakup >= 1 ? 'end' : flight.burnTime >= BREAKUP_START ? 'breakup'
+    const stage = flight.burnTime >= BURNOUT ? 'end' : flight.burnTime >= FIRST_PANEL_RELEASE ? 'breakup'
       : flight.entering ? 'heat' : 'approach'
     if (stage !== this.entry.dataset.stage) {
       this.entry.dataset.stage = stage

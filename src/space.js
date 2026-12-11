@@ -7,6 +7,8 @@ import {
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 import vertexShader from './shaders/screen.vert?raw'
 import fragmentShader from './shaders/orbit.frag?raw'
+import { SurfaceDamage } from './damage.js'
+import { flowVolume } from './cloud-volume.js'
 import { RegionMaps, routes } from './regions.js'
 
 const { degToRad } = MathUtils
@@ -19,7 +21,7 @@ const textures = {
   daylight: ['day.jpg','day-4k.webp',true],
   cityLights: ['night.jpg',null,true],
   terrain: ['normal.webp'],
-  clouds: ['clouds.webp','clouds-4k.webp'],
+  clouds: ['clouds-4k.webp'],
   oceans: ['water.webp'],
   milkyWay: ['stars.jpg','stars-4k.jpg',true],
   lunar: ['moon.jpg',null,true],
@@ -82,10 +84,11 @@ function mapFrame(lat, lon) {
 export class Space {
   constructor(scene, renderer, maps, hdr, small = false) {
     this.regions = new RegionMaps(small)
+    this.damage = new SurfaceDamage()
     this.uniforms = {
-      ...this.regions.uniforms, fineDetail:V(!small),
+      ...this.damage.uniforms, ...this.regions.uniforms, fineDetail:V(!small),
       splitTime:V(-1), splitSeed:V(0),
-      ...maps, skyBasis:V(new Matrix3()), earthBasis:V(new Matrix3()), celestialBasis:V(new Matrix3()),
+      ...maps, vapor:V(flowVolume()), skyBasis:V(new Matrix3()), earthBasis:V(new Matrix3()), celestialBasis:V(new Matrix3()),
       extent:V(new Vector2()), sun:V(new Vector3()), moon:V(new Vector3()),
       heightKm:V(420), clockTime:V(0), cloudPhase:V(0), probe:V(false),
     }

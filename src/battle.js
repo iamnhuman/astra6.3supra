@@ -13,8 +13,8 @@ const UP = new Vector3(0,1,0)
 const frame = new Matrix4()
 const rotation = new Quaternion()
 const END = 7.2
-const HIT_DELAY = .32
-const PULSE = .52
+const TRAVEL = .085
+const PULSE = .43
 
 // Use the same lens, local tangent frame, and Earth radius as orbit.frag.
 // A ray above the visible limb (or facing away from Earth) never strikes it.
@@ -37,12 +37,13 @@ export class Battle {
     this.seed = 0
     this.small = small
     this.space = space
+    this.damage = space.damage
     this.beam = new Beam(scene,small)
     this.target = new Vector2(.22,-.46)
     this.point = new Vector3()
     this.strike = new Quaternion()
     this.onEarth = false
-    this.pulse = this.contact = this.duration = 0
+    this.pulse = this.duration = 0
     this.backdrop = new Scene()
     this.chunks = null
     const uniforms = {...space.uniforms, impactBasis:{value:new Matrix3()}}
@@ -84,7 +85,7 @@ export class Battle {
   }
 
   cancelPulse() {
-    this.pulse = this.duration = this.contact = 0
+    this.pulse = this.duration = 0
   }
 
   split() {
@@ -101,6 +102,7 @@ export class Battle {
   }
 
   restore() {
+    this.damage.clear()
     if (this.chunks) {
       this.backdrop.remove(this.chunks.root)
       this.chunks.dispose()
@@ -133,15 +135,20 @@ export class Battle {
       const seed = crypto.getRandomValues(new Uint32Array(1))[0]
       this.seed = seed === this.seed ? (seed+1)>>>0 : seed
     }
+    const live = held ? dt : Math.min(this.pulse,dt)
     this.pulse = Math.max(0,this.pulse-dt)
-    this.duration = shooting ? this.duration+dt : 0
-    this.onEarth = this.armed && !this.active && surfaceHit(this.target,u,this.point)
-    this.contact = this.firing && this.onEarth ? this.contact + dt : 0
-    if (this.contact >= HIT_DELAY) this.split()
+    this.duration = shooting ? this.duration+live : 0
+    const exposure = Math.min(live,Math.max(0,this.duration-TRAVEL))
+    this.onEarth = this.armed && this.time<1.7 && surfaceHit(this.target,u,this.point)
+    const point = this.onEarth ? this.point : null
+    const h=1+u.heightKm.value/6371
+    const incidence=point ? MathUtils.clamp((point.y*h-1)/Math.sqrt(1+h*h-2*h*point.y),0,1) : 0
+    const critical=this.damage.update(dt,point,u.earthBasis.value,exposure,incidence,this.seed)
+    if (!this.active && critical) this.split()
 
     if (this.armed) {
-      const impact = this.onEarth || (this.active && this.time < .12)
-      this.beam.update(vehicle,rig.camera,this.target,this.duration,impact,this.seed,rig.reduced)
+      const power = held ? 1 : MathUtils.smoothstep(this.pulse,0,.08)
+      this.beam.update(vehicle,rig.camera,this.target,this.duration,this.onEarth,this.seed,rig.reduced,power)
     } else this.beam.hide()
 
     if (!this.active) return
@@ -154,11 +161,7 @@ export class Battle {
     root.quaternion.copy(rotation).invert().multiply(this.strike)
     this.material.uniforms.impactBasis.value.setFromMatrix4(frame.makeRotationFromQuaternion(root.quaternion))
     this.chunks.update(t)
-    // Debris recedes while the surface coalesces. The pilot and sky camera
-    // never leave their normal orbit, including when looking away from Earth.
-    const shrink = 1-MathUtils.smoothstep(t,4.25,6.35)
-    for (const part of this.chunks.parts) part.mesh.scale.setScalar(shrink)
-    root.visible = shrink > 0
+    if (t>=5.6) this.damage.clear()
     this.debris.visible = t>1.65 && t<6.35 && !rig.reduced
     const flash = Math.exp(-Math.abs(t-1.82)*3.1)
     space.rim.color.setHex(0xff661c)

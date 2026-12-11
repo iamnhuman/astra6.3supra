@@ -36,7 +36,7 @@ export class Optics {
     const {heat,blackout} = this.finish.uniforms
     heat.value = flight.heat*(1-flight.breakup)
     blackout.value = flight.entering ?
-      MathUtils.smoothstep(flight.burnTime,ENTRY_DURATION-.97,ENTRY_DURATION-.06) :
+      MathUtils.smoothstep(flight.burnTime,ENTRY_DURATION-.66,ENTRY_DURATION-.06) :
       Math.max(0,blackout.value-1.8*dt)
   }
 

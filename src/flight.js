@@ -3,7 +3,9 @@ import { Euler, MathUtils, Quaternion, Vector3 } from 'three'
 const { clamp, damp, degToRad, smoothstep, radToDeg } = MathUtils
 const RADIUS = 6371
 export const ENTRY_ALTITUDE = 120
+export const FIRST_PANEL_RELEASE = 3.95
 export const BREAKUP_START = 4.5
+export const BURNOUT = 6.78
 export const ENTRY_DURATION = 7
 const MAX_ALT = 2000
 const CRUISE = 7.66

@@ -1,7 +1,8 @@
-import { BufferGeometry, Float32BufferAttribute, Group, Mesh, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, Group, MathUtils, Mesh, Vector3 } from 'three'
 
 const TAU = Math.PI*2
 const up = new Vector3(0,1,0)
+const burst = 1.7
 
 function randomSource(seed) {
   let state = seed >>> 0
@@ -13,20 +14,30 @@ function randomSource(seed) {
   }
 }
 
-// A ring equidistant from the impact guarantees a crack junction exactly at
-// the strike. The rest of the sphere uses a perturbed equal-area spiral.
+// The first ring guarantees a junction exactly at the impact. Two staggered
+// belts fill the nearby cap, then a sparse spiral covers the rest of Earth.
 function cells(random) {
-  const count = 30+Math.floor(14*random())
-  const ring = random()<.5 ? 4 : 5
+  const distant = 25+Math.floor(9*random())
+  const ring = random()<.5 ? 5 : 6
   const phase = TAU*random()
-  const angle = .135+.083*random()
   const sites = []
-  for(let i=0;i<count;i++) {
-    const t = (i-ring+.6)/(count-ring)
-    const theta = i<ring ? angle : Math.acos(.93-1.93*t**1.23)+(random()-.5)*.18
-    const phi = phase+(i<ring ? TAU*i/ring : 2.39996323*i)+(random()-.5)*.48
+  function belt(n,angle,scatter,offset) {
+    for(let i=0;i<n;i++) {
+      const theta = angle+scatter*(random()-.5)
+      const phi = phase+offset+TAU*(i+.4*(random()-.5))/n
+      sites.push(new Vector3().setFromSphericalCoords(1,theta,phi))
+    }
+  }
+  belt(ring,.024+.012*random(),0,0)
+  belt(8,.101,.042,.43)
+  belt(10,.242,.085,.18)
+  for(let i=0;i<distant;i++) {
+    const t = (i+.6)/distant
+    const theta = Math.acos(.91-1.91*t**1.23)+(random()-.5)*.16
+    const phi = phase+2.39996323*i+(random()-.5)*.48
     sites.push(new Vector3().setFromSphericalCoords(1,theta,phi))
   }
+  const count = sites.length
   // A convex hull face is dual to a spherical Voronoi vertex. Each vertex
   // object is shared by all cells that meet there, including the polar face.
   const corners = sites.map((_,i)=>i<ring ? [up] : [])
@@ -64,21 +75,28 @@ function cells(random) {
   })
 }
 
+// At orbital altitude the patch below the pilot occupies far more pixels
+// than the distant limb. Only the impact gets the smallest triangles.
+function spacing(point,small) {
+  return Math.min(.049,.0045+.105*point.distanceTo(up))*(small ? 1.8 : 1)
+}
+
 // Subdivide each shared arc only once. A displaced midpoint must still
 // advance around BOTH sites, so the two surface fans can never fold over.
-function crack({site,neighbor,a,b},random,step) {
+function crack({site,neighbor,a,b},random,small) {
   const path = [a]
   const axis = new Vector3().subVectors(site,neighbor).normalize()
   const normal = new Vector3()
-  function split(p,q,depth) {
-    if (!depth) {
+  function split(p,q) {
+    const length = p.distanceTo(q)
+    if (length<=Math.min(spacing(p,small),spacing(q,small))) {
       path.push(q)
       return
     }
     const mid = new Vector3().addVectors(p,q).normalize()
     const n = normal.crossVectors(p,q)
     const margin = .19*Math.min(n.dot(site),-n.dot(neighbor))
-    let shift = p.distanceTo(q)*.17*(random()*2-1)
+    let shift = length*.19*(random()*2-1)
     const point = new Vector3()
     while (true) {
       point.copy(mid).addScaledVector(axis,shift).normalize()
@@ -90,47 +108,77 @@ function crack({site,neighbor,a,b},random,step) {
       shift *= .5
       if (Math.abs(shift)<1e-9) { point.copy(mid); break }
     }
-    split(p,point,depth-1)
-    split(point,q,depth-1)
+    split(p,point)
+    split(point,q)
   }
-  split(a,b,Math.max(0,Math.ceil(Math.log2(a.distanceTo(b)/step))))
+  split(a,b)
   return path
 }
 
-function solid(site,border,rows,random) {
-  const positions=[], normals=[], crust=[], edge=[], indices=[]
+function solid(site,border,rows,depth,random) {
   const count = border.length
+  // Allocate the final GPU buffers directly. Each cut face has its own
+  // normal, while the curved exterior shares vertices between triangles.
+  const layers = [.11,.35,.68]
+  const faces = count*(2*layers.length+1)
+  const size = 1+rows*count+3*faces
+  const positions=new Float32Array(size*3), normals=new Float32Array(size*3)
+  const crust=new Uint8Array(size), edge=new Float32Array(size)
+  const indices=new Uint16Array(3*(count*(2*rows-1)+faces))
+  let cursor=0, index=0
   function vertex(p,n,outer,distance) {
-    positions.push(p.x,p.y,p.z)
-    normals.push(n.x,n.y,n.z)
-    crust.push(outer)
-    edge.push(distance)
+    p.toArray(positions,3*cursor)
+    n.toArray(normals,3*cursor)
+    crust[cursor]=outer
+    edge[cursor++]=distance
+  }
+  function triangle(a,b,c) {
+    indices[index++]=a
+    indices[index++]=b
+    indices[index++]=c
   }
   // The edge field is interpolated on the GPU, independent of screen pixels.
   const segments = border.map((p,i)=>{
     const d = border[(i+1)%count].clone().sub(p)
     return {p,d,inverse:1/d.lengthSq()}
   })
+  // Enclose short runs of the rim in spheres. The radial endpoint gives
+  // an upper bound, so distant runs need no individual segment tests.
+  const spans = []
+  for (let start=0;start<count;start+=8) {
+    const end = Math.min(start+8,count)
+    const center = border[(start+end)>>1]
+    let radius = 0
+    for(let j=start;j<=end;j++) radius=Math.max(radius,center.distanceTo(border[j%count]))
+    spans.push({start,end,center,radius})
+  }
   const diff = new Vector3()
-  function distance(point) {
-    let best = Infinity
-    for (const {p,d,inverse} of segments) {
-      diff.subVectors(point,p)
-      const t = Math.min(1,Math.max(0,diff.dot(d)*inverse))
-      best = Math.min(best,diff.addScaledVector(d,-t).lengthSq())
+  function distance(point,i=0) {
+    let best = point.distanceToSquared(border[i])
+    for (const {start,end,center,radius} of spans) {
+      if (point.distanceToSquared(center)>(radius+Math.sqrt(best))**2) continue
+      for (let j=start;j<end;j++) {
+        const {p,d,inverse} = segments[j]
+        diff.subVectors(point,p)
+        const t = Math.min(1,Math.max(0,diff.dot(d)*inverse))
+        best = Math.min(best,diff.addScaledVector(d,-t).lengthSq())
+      }
     }
     return Math.sqrt(best)
   }
   vertex(site,site,1,distance(site))
   const point = new Vector3()
   for(let row=1;row<=rows;row++) {
-    const base = crust.length
+    const base = cursor
     for(let i=0;i<count;i++) {
       const p = row===rows ? border[i] : point.lerpVectors(site,border[i],row/rows).normalize()
-      vertex(p,p,1,row===rows ? 0 : distance(p))
+      vertex(p,p,1,row===rows ? 0 : distance(p,i))
       const a=base+i, b=base+(i+1)%count
-      if (row===1) indices.push(0,a,b)
-      else indices.push(a-count,a,b, a-count,b,b-count)
+      if (row===1) triangle(0,a,b)
+      else {
+        triangle(a-count,a,b)
+        triangle(a-count,b,b-count)
+      }
     }
   }
 
@@ -139,14 +187,14 @@ function solid(site,border,rows,random) {
   const n = new Vector3()
   function face(a,b,c) {
     n.crossVectors(point.subVectors(b,a),diff.subVectors(c,a)).normalize()
-    const base = crust.length
+    const base = cursor
     vertex(a,n,0,0); vertex(b,n,0,0); vertex(c,n,0,0)
-    indices.push(base,base+1,base+2)
+    triangle(base,base+1,base+2)
   }
   let rim = border
-  for (const depth of [.08,.23,.47,.69]) {
-    const inner = border.map(p=>p.clone().lerp(site,.33*depth)
-      .setLength(1-depth*(.91+.18*random())))
+  for (const layer of layers) {
+    const inner = border.map(p=>p.clone().lerp(site,.44*layer)
+      .setLength(1-depth*layer*(.91+.18*random())))
     for(let i=0;i<count;i++) {
       const j = (i+1)%count
       face(rim[j],rim[i],inner[i])
@@ -154,17 +202,36 @@ function solid(site,border,rows,random) {
     }
     rim = inner
   }
-  const tip = site.clone().multiplyScalar(.055+.11*random())
+  const tip = site.clone().multiplyScalar(1-depth)
   for(let i=0;i<count;i++) face(rim[(i+1)%count],rim[i],tip)
   const geometry = new BufferGeometry()
-  const position = new Float32BufferAttribute(positions,3)
+  const position = new BufferAttribute(positions,3)
   geometry.setAttribute('position',position)
   geometry.setAttribute('source',position)
-  geometry.setAttribute('normal',new Float32BufferAttribute(normals,3))
-  geometry.setAttribute('crust',new Float32BufferAttribute(crust,1))
-  geometry.setAttribute('edge',new Float32BufferAttribute(edge,1))
-  geometry.setIndex(indices)
+  geometry.setAttribute('normal',new BufferAttribute(normals,3))
+  geometry.setAttribute('crust',new BufferAttribute(crust,1))
+  geometry.setAttribute('edge',new BufferAttribute(edge,1))
+  geometry.setIndex(new BufferAttribute(indices,1))
   return geometry
+}
+
+// Integrate signed tetrahedra so a densely tessellated rim doesn't bias
+// the centre of rotation towards the surface of an asymmetric rock.
+function centroid(geometry) {
+  const {position} = geometry.attributes
+  const indices = geometry.index.array
+  const sum = new Vector3(), a = new Vector3(), b = new Vector3(), c = new Vector3()
+  const cross = new Vector3()
+  let volume = 0
+  for(let i=0;i<indices.length;i+=3) {
+    a.fromBufferAttribute(position,indices[i])
+    b.fromBufferAttribute(position,indices[i+1])
+    c.fromBufferAttribute(position,indices[i+2])
+    const weight = a.dot(cross.crossVectors(b,c))
+    sum.addScaledVector(a.add(b).add(c),weight)
+    volume += weight
+  }
+  return sum.multiplyScalar(.25/volume)
 }
 
 export class Fracture {
@@ -173,38 +240,57 @@ export class Fracture {
     const random = randomSource(seed)
     const twist = (random()-.5)*.54
     const regions = cells(random)
-    this.parts = regions.map(({site,links})=>{
+    // A finer crack consumes more samples. Give each path and each rock
+    // its own stream so quality settings cannot change launch timing.
+    const stream = ()=>randomSource(random()*4294967296)
+    this.parts = regions.map(({site,links},i)=>{
       const border = []
       for(const link of links) {
         if(link.reverse) border.push(...link.reverse.path.slice(1).reverse())
         else {
-          link.path = crack(link,random,small ? .084 : .043)
+          link.path = crack(link,stream(),small)
           border.push(...link.path.slice(0,-1))
         }
       }
-      const radius = Math.max(...border.map(p=>p.distanceTo(site)))
-      const geometry = solid(site,border,Math.ceil(radius/(small ? .067 : .037)),random)
+      const radius = Math.max(...links.map(link=>site.distanceTo(link.reverse?.b ?? link.a)))
+      const size = MathUtils.smoothstep(radius,.04,.67)
+      const depth = (.113+.8*size)*(.92+.15*random())
+      const rows = Math.ceil(radius/(spacing(site,small)*.84))
+      const geometry = solid(site,border,rows,depth,stream())
       const mesh = new Mesh(geometry,material)
       this.root.add(mesh)
+      const pivot = centroid(geometry)
+      const arc = Math.acos(site.y)/Math.PI
+      const arrival = burst*arc
+      const opening = .00048+.0011*random()
+      const delay = i===0 ? 0 : .36*arc+.12*size+.08*random()
+      const inertia = .53+1.14*size
       const direction = new Vector3(site.x,0,site.z).normalize()
       direction.applyAxisAngle(up,twist+(random()-.5)*.3)
       // Near-camera fragments spread laterally, clearing the line of sight.
-      direction.multiplyScalar(Math.max(.78,Math.hypot(site.x,site.z)))
-      direction.y = site.y*(site.y>0 ? .31 : .68)
-      direction.multiplyScalar(.85+.41*random())
+      const lateral = Math.hypot(site.x,site.z)
+      direction.multiplyScalar(.59+.41*lateral)
+      direction.y = site.y*(site.y>0 ? .14+.34*lateral : .78)
+      direction.normalize().multiplyScalar((1.04-.41*size)*(.81+.34*random()))
       const axis = new Vector3(random()-.5,random()-.5,random()-.5).normalize()
-      const spin = (.36+random()*.9)*Math.min(1,.48/radius)
-      const pivot = site.clone().multiplyScalar(.72)
-      return {mesh,pivot,direction,axis,spin,delay:(1-site.y)*.14+.09*random()}
+      const spin = (.8+random()*1.45)*(1-.7*size)
+      return {mesh,pivot,direction,axis,spin,delay,arrival,opening,inertia}
     })
   }
 
   update(seconds) {
-    for(const {mesh,pivot,direction,axis,spin,delay} of this.parts) {
-      const t = Math.max(0,seconds-1.7-delay)
-      const distance = t*(.049+t*(.127+.0039*t))
-      mesh.quaternion.setFromAxisAngle(axis,spin*t*t/(t+2.3))
-      mesh.position.copy(pivot).applyQuaternion(mesh.quaternion).negate()
+    const scale = 1-MathUtils.smoothstep(seconds,4.25,6.35)
+    this.root.visible = scale>0
+    for(const {mesh,pivot,direction,axis,spin,delay,arrival,opening,inertia} of this.parts) {
+      const wave = MathUtils.smoothstep(seconds,arrival,Math.min(arrival+.22,burst))
+      const t = Math.max(0,seconds-burst-delay)
+      // The impulse ramps to a constant drift; heavy pieces take longer.
+      const travel = t*t/(t+inertia)
+      const distance = opening*wave+travel
+      mesh.quaternion.setFromAxisAngle(axis,spin*travel)
+      mesh.scale.setScalar(scale)
+      // T(center + displacement) * R * S * T(-center)
+      mesh.position.copy(pivot).applyQuaternion(mesh.quaternion).multiplyScalar(-scale)
         .add(pivot).addScaledVector(direction,distance)
     }
   }

@@ -37,8 +37,27 @@ for (const [id, file] of models) {
     const { Vehicle } = await import('../src/vehicle.js')
     const { Reentry } = await import('../src/reentry.js')
     const car = new Vehicle(await loadModel(file), id)
+    function vehicleTriangles() {
+      let triangles=0
+      car.fixture.traverse(mesh=>{
+        if(mesh.material?.isMeshStandardMaterial) {
+          triangles+=(mesh.geometry.index?.count ?? mesh.geometry.attributes.position.count)/3
+        }
+      })
+      return triangles
+    }
+    const intact=vehicleTriangles()
     const entry = new Reentry(car, false)
-    assert.ok(entry.parts.every(part => part.group.children.length > 0), 'six detachable panels')
+    assert.equal(entry.fire.mesh.visible,false)
+    assert.equal(entry.fire.mesh.geometry.instanceCount,entry.fire.sites.length)
+    assert.ok(entry.parts.every(part=>entry.fire.sites.some(site=>site.part===part)))
+    assert.equal(vehicleTriangles(),intact,'no triangles lost or duplicated during separation')
+    const wheels = entry.parts.filter(p=>p.name.startsWith('wheel_'))
+    assert.equal(wheels.length,4)
+    assert.equal(entry.parts.filter(p=>p.name.startsWith('door_')).length,2)
+    assert.ok(entry.parts.every(part => part.group.children.length > 0))
+    const detached = new Set()
+    for(const part of entry.parts) part.group.traverse(node=>detached.add(node))
     function checkPose() {
       car.body.updateMatrixWorld(true)
       car.body.traverse(node => assert.ok(node.matrixWorld.elements.every(Number.isFinite), node.name))
@@ -51,7 +70,7 @@ for (const [id, file] of models) {
       if (!mesh.material?.isMeshStandardMaterial) return
       const {position,restPoint} = mesh.geometry.attributes
       assert.equal(restPoint.count,position.count)
-      const panel = entry.parts.some(p=>p.group===mesh.parent)
+      const panel = detached.has(mesh)
       for (const i of [0,Math.floor(position.count/2),position.count-1]) {
         sample.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld)
         decoded.fromBufferAttribute(restPoint,i).multiplyScalar(3)
@@ -89,7 +108,7 @@ for (const [id, file] of models) {
     camera.position.set(5, 2, 5)
     const flight = new Flight()
     flight.toggleDive()
-    let heating = false, split = false, destroyed = false
+    let heating = false, split = false, surviving = false, destroyed = false
     for (let i = 0; i < 300; i++) {
       flight.update(.1)
       car.body.quaternion.copy(flight.rotation)
@@ -98,20 +117,50 @@ for (const [id, file] of models) {
       if (flight.heat > .1 && flight.heat < .7) {
         assert.equal(entry.uniforms.heat.value,flight.heat)
         assert.ok(entry.effects.visible && !entry.debris.visible)
+        for(const {spinPivot,axle} of entry.pairedWheels) {
+          assert.ok(spinPivot.quaternion.equals(axle.quaternion))
+          assert.notEqual(spinPivot.quaternion.x,0)
+        }
         heating = true
       }
       if (flight.breakup > 0 && flight.breakup < 1 && entry.effects.visible) {
         assert.ok(entry.debris.visible)
         checkPose()
+        const {mesh,source,sites} = entry.fire
+        assert.ok(mesh.visible && source.array.every(Number.isFinite))
+        let burning=0
+        for (const [i,{local,part}] of sites.entries()) {
+          if (!part || flight.burnTime<=part.release) continue
+          // The base must stay on the tumbling panel even during a bank.
+          const origin=part.group.localToWorld(local.clone())
+          const plume=mesh.localToWorld(new Vector3().fromBufferAttribute(source,i))
+          assert.ok(plume.distanceTo(origin)<1e-5,part.name)
+          if (source.getW(i)>0) burning++
+        }
+        assert.ok(burning>0)
         split = true
+      }
+      if (flight.burnTime>6.35 && flight.burnTime<6.56) {
+        assert.ok(car.fixture.visible,'the actual panels outlive the chassis')
+        assert.ok(entry.uniforms.panelLoss.value>0 && entry.uniforms.panelLoss.value<1)
+        assert.ok(entry.fire.mesh.visible && entry.fire.sites.some((_,i)=>entry.fire.source.getW(i)>.1))
+        for(const {group,start} of entry.parts) {
+          assert.ok(group.visible && group.position.z<start.z)
+          assert.ok(group.position.distanceTo(start)>.5)
+          assert.equal(group.scale.x,1)
+        }
+        surviving = true
       }
       if (flight.breakup === 1 && !car.fixture.visible) destroyed = true
       if (destroyed && !flight.entering) break
     }
-    assert.ok(heating && split && destroyed && car.fixture.visible && !entry.effects.visible)
+    assert.ok(heating && split && surviving && destroyed && car.fixture.visible && !entry.effects.visible)
     assert.ok(!entry.debris.visible)
+    assert.equal(entry.fire.mesh.visible,false)
+    assert.equal(entry.uniforms.panelLoss.value,0)
     assert.equal(entry.uniforms.heat.value,0)
     assert.equal(entry.uniforms.breakup.value,0)
+    assert.equal(entry.uniforms.loss.value,0)
     assert.equal(flight.altitude, 420)
     assert.equal(car.color, 1)
     assert.deepEqual(painted.map(m => m.color.getHex()), finish)
@@ -152,7 +201,7 @@ test('compact reentry uses closed shards, synchronized spark trails and reversib
   flight.entering=true
   flight.update(BREAKUP_START+.16)
   entry.update(flight,false)
-  const hood=entry.parts[0], rear=entry.parts.at(-1)
+  const hood=entry.parts[0], rear=entry.parts.find(p=>p.name==='wheel_RL')
   const distance=hood.group.position.distanceTo(hood.start)
   assert.ok(distance>0 && rear.group.position.equals(rear.start))
   entry.update(flight,true)

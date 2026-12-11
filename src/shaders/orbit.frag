@@ -3,6 +3,7 @@ varying vec2 vUv;
 #endif
 uniform float splitTime, splitSeed;
 uniform sampler2D daylight, cityLights, terrain, clouds, oceans, milkyWay, lunar;
+uniform highp sampler3D vapor;
 uniform mat3 skyBasis, earthBasis, celestialBasis;
 uniform vec2 extent;
 uniform vec3 sun, moon;
@@ -63,37 +64,157 @@ vec3 space(vec3 ray, float sunAngle) {
     return sky;
 }
 
-// Thin cloud filaments and low cumulus occupy different shells. The same
-// coordinates are projected along the light direction onto the surface.
-vec2 shellUv(vec3 ray, float h, float inner, float km) {
+// All lengths in the cloud field are kilometres. Only large-scale weather
+// comes from the satellite map. Never magnify its pixels into cloud edges.
+vec3 cloudPoint(vec3 ray, float h, float inner, float km) {
     float r = 1.+km/EARTH;
     float t = -h*ray.y - sqrt(max(0.,inner+(r-1.)*(r+1.)));
-    return sphereUv(earthBasis*((vec3(0.,h,0.)+ray*t)/r));
+    return earthBasis*((vec3(0.,h,0.)+ray*t)*EARTH);
 }
-float cloudMap(vec2 st) {
-    // Remove whole turns at the antimeridian before selecting a mip level.
-    vec2 dx = dFdx(st), dy = dFdy(st);
-    return textureGrad(clouds,st,dx-round(dx),dy-round(dy)).r;
+
+vec4 field(vec3 km, float period, float footprint) {
+    float lod = log2(max(1.,64.*footprint/period));
+    return textureLod(vapor,km/period,lod);
 }
-float cloudTile(vec2 st) {
-    // Opposite polar caps in the weather map have very different brightness.
-    // Crossfade between two temperate belts before either reaches a pole.
-    float belt = .5-abs(fract(st.y)-.5);
-    return mix(cloudMap(st+vec2(.37,.5)),cloudMap(st),smoothstep(.13,.37,belt));
+
+// A rounded bank with a flatter base. The cellular component breaks the
+// underside into tufts. Suppress small features below the pixel footprint.
+float waterContent(vec4 cells, float weather, float level, float detail) {
+    float billow = .42*(cells.r-.5)+.48*(cells.a-.5)+.17*(cells.b-.5);
+    float edge = level-.33;
+    float falloff = .74*edge*edge+.14*(1.-smoothstep(0.,.19,level));
+    return smoothstep(-.06,.235,weather+billow+detail-falloff);
 }
-float cloudBank(vec2 st, bool detail) {
-    float weather = cloudMap(vec2(st.x,clamp(st.y,.004,.996)));
-    // Rotate the detail in the 2:1 map. Whole turns along longitude keep
-    // the eddies continuous where the two sides of the globe meet.
-    vec2 flow = mat2(6.,-8.,2.,6.)*st + vec2(.117,.37) + weather*vec2(.006,-.009);
-    float cells = cloudTile(flow);
-    float cover = weather*(.53+1.18*cells)+.29*cells-.04;
-    if (detail) {
-        vec2 curls = mat2(17.,19.,-4.75,17.)*st + vec2(.37,.025);
-        float tufts = cloudTile(curls+vec2(.009*cells,.006*weather));
-        cover += (tufts-.21)*(.18+.37*weather);
+
+// Integrate extinction towards the ground. Every sample sees a different
+// altitude and a different section of the cloud, including in banked views.
+vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
+                float inner, float pixel, bool fine, out float shadow) {
+    vec3 dir = earthBasis*ray;
+    vec3 centre = splitTime>=0. ? local*(EARTH+3.6) : cloudPoint(ray,h,inner,3.6);
+    vec3 normal = normalize(centre);
+    vec2 weatherUV = sphereUv(normal)+vec2(cloudPhase+clockTime*.000001,0.);
+    float mapWidth = float(textureSize(clouds,0).x);
+    float lod = log2(max(1.,mapWidth*max(74.,pixel)/(PI2*EARTH)));
+    float weatherMap = textureLod(clouds,vec2(weatherUV.x,clamp(weatherUV.y,.01,.99)),lod).r;
+    // Start with the weather fronts, then curl the banks using two
+    // independently oriented scales of continuous 3-D turbulence.
+    vec3 wind = clockTime*vec3(.034,.008,-.015);
+    vec4 front = field(centre+wind,1243.,pixel);
+    vec3 eddy = 52.*(front.gbr-.5);
+    vec4 bank = field(centre.zxy+eddy+wind.zxy,317.,pixel);
+    vec3 shift = wind + .51*eddy.yzx + 11.*(bank.rgb-.5);
+    float cover = .54*(weatherMap-.27)+.43*(front.r-.5)+.36*(bank.g-.5);
+    vec3 upward = -dir/max(.22,-dot(dir,normal));
+    vec3 sunStep = light/max(.135,noon);
+    vec3 projected = local*EARTH+sunStep*3.6+shift;
+    vec4 blocker = field(projected,97.,max(2.,pixel));
+    shadow = waterContent(blocker,cover,.42,0.)*smoothstep(-.04,.14,noon);
+    float elevation = sqrt(clamp(noon+.04,0.,1.));
+    vec3 ambient = mix(vec3(.082,.119,.19),vec3(.34,.443,.58),elevation);
+    vec3 direct = mix(vec3(1.34,.48,.16),vec3(1.14,1.12,1.09),smoothstep(.02,.32,noon));
+    direct *= .24+.95*elevation;
+    float sheen = pow(max(0.,dot(dir,light)),6.);
+
+    int steps = fine ? 7 : 4;
+    if (probe || pixel>22.) steps = 2;
+    float lengthKm = 5.6/float(steps);
+    float extinction = .89*lengthKm*sqrt(length(upward));
+    float transmission = 1.;
+    vec3 radiance = vec3(0.);
+    for (int i=0;i<7;i++) {
+        if (i>=steps || transmission<.015) break;
+        float level = 1.-(float(i)+.5)/float(steps);
+        vec3 p = centre+shift+upward*((level-.5)*5.6);
+        vec4 cells = field(p,97.,pixel);
+        float detail = 0.;
+        if (fine) {
+            vec4 tufts = field(p.yzx+3.1*(cells.rgb-.5),26.7,pixel);
+            detail = .205*(tufts.a-.5)+.16*(tufts.g-.5);
+        }
+        float rho = waterContent(cells,cover,level,detail);
+        // Sample toward the light for a cool shaded base and bright,
+        // silver sunward rims. Beer-Lambert coverage stays step-size aware.
+        vec4 ahead = field(p+light*2.65,97.,max(pixel,1.55));
+        float above = waterContent(ahead,cover,level+.47*max(noon,0.),0.);
+        float sunlit = exp(-1.38*above)*(.51+.49*level);
+        float gain = sunlit*(1.+.37*sheen+.15*(1.-rho));
+        vec3 scatter = ambient*(.63+.54*level)+direct*gain;
+        float opacity = 1.-exp(-rho*extinction);
+        radiance += transmission*opacity*scatter;
+        transmission *= 1.-opacity;
     }
-    return smoothstep(.145,.705,cover);
+    if (fine) {
+        vec3 high = cloudPoint(ray,h,inner,10.6)+wind*1.7;
+        vec3 curl = field(high.yzx,501.,pixel).rgb-.5;
+        vec4 silk = field(high*vec3(.49,1.,1.54)+curl*22.,112.,pixel);
+        float mist = .22*smoothstep(.35,.82,silk.b+.18*(silk.a-.5))
+            *smoothstep(.26,.72,front.b+.17*weatherMap);
+        radiance = mix(radiance,ambient+direct*.62,mist);
+        transmission *= 1.-mist;
+    }
+    return vec4(radiance,1.-transmission);
+}
+
+// Scars live in geographic coordinates on both the planet and its fragments.
+// Stress opens the faults permanently. Only their incandescence cools down.
+uniform int scarCount;
+uniform vec4 scarCentre[20], hotSpot;
+uniform vec2 scarState[20];
+vec3 damagedRock(vec3 color, vec3 local, vec3 east, vec3 light, float day, float pixel) {
+    vec3 north = cross(local,east);
+    vec2 sunward = vec2(dot(east,light),dot(north,light));
+    float aa = clamp(.68*pixel,.10,9.);
+    for(int i=0;i<20;i++) {
+        if(i>=scarCount) break;
+        vec4 site = scarCentre[i];
+        float stress = site.w;
+        float heat = scarState[i].x;
+        float seed = scarState[i].y;
+        vec3 delta = (local-site.xyz)*EARTH;
+        float size = sqrt(stress);
+        float radius = 2.4+32.*size;
+        float reach = radius*1.84+296.*stress*stress;
+        if(dot(delta,delta)>reach*reach) continue;
+        vec2 xy = vec2(dot(delta,east),dot(delta,north));
+        vec3 p = vec3(xy,seed*64.);
+        vec4 coarse = field(p,117.,pixel)-.5;
+        vec4 grit = field(p.yzx,27.,pixel)-.5;
+        vec2 twisted = xy+min(1.,length(xy)/radius)*(coarse.rg*12.+grit.ba*2.8);
+        float r = length(twisted);
+        float q = r/radius;
+        float angle = atan(twisted.y,twisted.x+.0001);
+        float phase = angle*floor(6.+5.*seed)+seed*27.+.21*sin(q*3.+seed);
+        float sine = abs(sin(.5*phase));
+        float rayDist = sine*r*.22;
+        float branch = abs(sin(.5*phase+1.8*sin(.64*q+seed)+.9*coarse.a))*r*.17;
+        float tip = reach*(.78+.16*cos(3.*angle+10.*seed)+.055*grit.g);
+        float taper = 1.-smoothstep(.63*tip,tip,r);
+        float width = (.35+2.2*stress)*taper;
+        float crack = 1.-smoothstep(width*.28,width+aa,min(rayDist,branch+.53));
+        crack *= taper*smoothstep(.55,.97,q);
+        float ring = exp(-abs(q-1.)*6.);
+        float floorMask = 1.-smoothstep(.79,1.+aa/radius,q);
+        float dust = (1.-smoothstep(.94,1.75+.44*coarse.a,q))*.69;
+        float facing = dot(xy/max(.01,length(xy)),sunward);
+        vec3 ash = vec3(.059,.047,.043)*(.15+.85*day)*(.81+.55*grit.b);
+        // The inner wall faces the opposite way to the raised outer lip.
+        vec3 wall = ash*(.31+2.2*max(0.,-facing)*smoothstep(.41,.99,q));
+        vec3 lip = ash*(1.6+2.8*max(0.,facing));
+        color = mix(color,ash,dust);
+        color = mix(color,wall,floorMask);
+        color = mix(color,lip,ring);
+        color *= 1.-.92*crack;
+        vec3 melt = mix(vec3(.94,.058,.004),vec3(3.4,.68,.05),heat);
+        float pool = 1.-smoothstep(.23,.96,q+.54*coarse.g+.27*grit.r);
+        color += melt*(.04+.96*heat)*(pool+.71*ring+.93*crack);
+        color += vec3(1.,.125,.012)*exp(-rayDist*.37)*taper*heat*.36;
+    }
+    if(hotSpot.w>.0) {
+        float km = length(local-hotSpot.xyz)*EARTH;
+        color += vec3(4.2,1.27,.21)*exp(-km/max(2.1,aa));
+    }
+    return color;
 }
 
 // Individual pools of amber light sit inside the satellite radiance mask.
@@ -153,9 +274,10 @@ vec3 planetAt(vec3 n, vec3 ray, float h, float inner, float sunAngle) {
     bool detail = fineDetail && !probe && splitTime < 0.;
     float deep = texture2D(oceans,uv,2.9).r;
     float shelf = smoothstep(.01,.75,1.-deep);
-    vec2 swellUV = uv*vec2(12.,9.);
-    float swell = cloudTile(swellUV);
-    float capillary = detail ? cloudTile(uv.yx*vec2(49.,130.)+swell*.006) : swell;
+    vec3 ground = local*EARTH;
+    float pixel = max(.05,max(length(dFdx(ground)),length(dFdy(ground))));
+    float swell = field(ground,122.,pixel).b;
+    float capillary = detail ? field(ground.zxy,19.,pixel).g : swell;
     vec3 sea = mix(vec3(.003,.021,.084),vec3(.009,.168,.218),shelf);
     sea *= .82+.30*swell+.12*capillary;
     float glimmer = clamp(dot(reflect(ray,n),light),0.,1.);
@@ -165,45 +287,15 @@ vec3 planetAt(vec3 n, vec3 ray, float h, float inner, float sunAngle) {
     float brightness = .235+1.15*sqrt(mix(incidence,max(noon,0.),water));
     vec3 surface = albedo*brightness + solar*glint*water*(.6+.6*horizon);
 
-    vec2 drift = vec2(cloudPhase+clockTime*.000004,0.);
-    vec2 cuv = (splitTime >= 0. ? uv : shellUv(ray,h,inner,2.7))+drift;
-    float body = cloudBank(cuv,detail);
-    vec3 sunLocal = earthBasis*light;
-    vec2 offset = vec2(dot(sunLocal,east)/max(.14,length(local.xz)),
-        2.*dot(sunLocal,cross(local,east)))/PI2;
-    // A low sun displaces the cast shadow much farther than the shaded
-    // side of a tower. Omit the smallest tufts from both shadow samples.
-    vec2 lightStep = offset*(4.2/EARTH);
-    float shadow = cloudBank(uv+drift+lightStep/max(noon,.13),false);
-    float front = cloudBank(cuv+lightStep,false);
-    float elevation = sqrt(clamp(noon+.055,0.,1.));
-    vec3 diffuse = mix(vec3(.054,.11,.215),vec3(.29,.415,.57),elevation);
-    vec3 direct = mix(vec3(1.46,.52,.215),vec3(1.1,1.075,1.04),smoothstep(-.02,.27,noon));
-    direct *= .32+.85*elevation;
-    float exposure = clamp(.32+.4*body+.82*(body-front),.02,1.);
-    float density = body*(detail ? .81 : .93);
-    surface *= 1.-vec3(.56,.49,.38)*shadow;
-    surface = mix(surface,mix(diffuse,direct,exposure),density);
-    float high = 0.;
-    if (detail) {
-        // Parallax exposes the blue base under the sunlit upper lobes.
-        vec2 topUV = shellUv(ray,h,inner,5.8)+drift;
-        float top = cloudBank(topUV,true);
-        float crown = .82*smoothstep(.36,.94,top);
-        float rim = clamp(.45+.48*top+.74*(top-front),.08,1.);
-        surface = mix(surface,mix(diffuse,direct,rim),crown);
-        density += (1.-density)*crown;
-
-        vec2 cirrusUV = shellUv(ray,h,inner,11.)+drift+vec2(clockTime*.000002,0.);
-        float veil = cloudMap(vec2(cirrusUV.x,clamp(cirrusUV.y,.004,.996)));
-        float strands = cloudTile(mat2(5.,-17.,2.,26.)*cirrusUV+.008*veil);
-        high = smoothstep(.20,.79,veil)*(.022+.29*strands);
-        surface = mix(surface,mix(diffuse,direct,.8),high);
-    }
+    float shadow;
+    vec4 skyClouds = cloudLight(local,ray,earthBasis*light,noon,h,inner,pixel,detail,shadow);
+    surface *= 1.-vec3(.57,.48,.35)*shadow;
+    surface = surface*(1.-skyClouds.a)+skyClouds.rgb;
     vec3 lights = cities(city,uv,weight.y,water);
-    vec3 dark = albedo*vec3(.018,.048,.10) + (density+.7*high)*vec3(.005,.011,.024);
-    dark += lights*(1.-.69*density)*(1.-high*.52);
+    vec3 dark = albedo*vec3(.018,.048,.10) + skyClouds.a*vec3(.008,.016,.033);
+    dark += lights*(1.-.79*skyClouds.a);
     surface = mix(dark,surface,day);
+    if (scarCount>0 && !probe) surface = damagedRock(surface,local,east,earthBasis*light,day,pixel);
     // Scattering near the limb is stronger in blue. Keep mid-distance
     // terrain and the thinner haze above the night side distinct.
     float haze = exp(-face*6.8);

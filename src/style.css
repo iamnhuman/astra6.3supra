@@ -265,6 +265,7 @@ body:has(#entry:not([hidden])) #notice {opacity:0}
 }
 #reticle svg {width:100%; height:100%; stroke-width:1.6; transition:transform .12s}
 #reticle.locked {color:#ffac68}
+#stress {stroke:#ff6745; stroke-width:3}
 #reticle.firing svg {transform:scale(.8)}
 #weapon {
   display:flex; flex-direction:column; align-items:flex-end; gap:5px;

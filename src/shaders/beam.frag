@@ -1,55 +1,60 @@
-uniform float elapsed, phase, motion;
+uniform float elapsed, phase, motion, impact;
 varying vec2 coord;
-varying float strength;
+varying vec2 distances;
+varying float radius;
 flat varying int kind;
-flat varying float side;
+flat varying float power;
 
-const vec3 ice = vec3(.072,.58,1.);
-const vec3 pearl = vec3(.8,.965,1.);
-const vec3 violet = vec3(.31,.092,1.);
+const vec3 light = vec3(.93,.995,1.);
+const vec3 plasma = vec3(.016,.78,1.);
+const vec3 scatter = vec3(.035,.29,1.);
 
-float bell(float v) {
-    return exp(-v*v);
+float gaussian(float x) {
+    return exp(-x*x);
 }
 
 void main() {
     vec3 rgb;
-    float clock = motion*elapsed;
-    if(kind == 0) {
-        float d = abs(coord.x);
-        float along = coord.y;
-        float pulse = pow(.5+.5*cos(along*25.-clock*32.+phase),7.);
-        float core = .064+.029*pulse;
-        float aa = min(.13,fwidth(coord.x))*.5;
-        float spine = bell(d/(core+aa))*core/(core+aa);
-        rgb = pearl*spine*6.3 + ice*(2.5*exp(-d*10.)+.35*exp(-d*4.));
-        float twist = along*29.-clock*15.+phase+side;
-        float curl = (.22+.086*sin(twist*.57))*sin(twist);
-        float ripple = .051*sin(twist*3.2)+.029*sin(twist*5.1);
-        float outer = .32+.11*sin(along*12.+clock*4.)+ripple;
-        rgb += ice*.71*bell((coord.x-curl)/(.014+aa));
-        rgb += violet*.44*bell((d-outer)/(.011+aa));
-        rgb *= (1.+pulse*.6)*(1.-smoothstep(.69,1.,d));
-    } else if(kind == 3) {
-        rgb = mix(ice,pearl,.34)*bell(coord.x*1.7)*(1.-coord.y*coord.y)*1.8;
+    if (kind == 0) {
+        // Packets of energy widen the luminous sheath without bending the
+        // optical axis. Stretch them slightly as they leave the prism.
+        float p = coord.y;
+        float travel = p/(1.38-.38*p);
+        float head = fract(travel*1.64-elapsed*3.1+phase+.5)-.5;
+        float packet = gaussian(head/(head<0. ? .143 : .073));
+        packet *= motion*smoothstep(18.,85.,distances.x+distances.y);
+        float r = radius*(1.+.15*packet);
+        float d = abs(coord.x)/r;
+        // Integrate the narrowest Gaussian over the pixel footprint,
+        // conserving its intensity as the two beams recede into the scene.
+        float filtered = sqrt(r*r+1./6.);
+        float core = gaussian(coord.x/filtered)*r/filtered;
+        float sheath = gaussian(d*.54);
+        float haze = .38*gaussian(d*.28)+.085*gaussian(d*.16);
+        rgb = light*4.45*core + plasma*1.36*sheath + scatter*haze;
+        rgb += packet*(light*1.45*core+plasma*.78*gaussian(d*.37));
+        // Fade the near halo into the emitting facet. A miss disperses
+        // into space, while a hit stays coherent up to the hot spot.
+        float cap = smoothstep(0.,r*2.+abs(coord.x),min(distances.x,distances.y));
+        float farFade = mix(1.-smoothstep(.88,1.,p),1.,impact);
+        rgb *= cap*farFade*(1.-smoothstep(8.,11.2,d));
+    } else if (kind == 3) {
+        float taper = (1.-coord.y*coord.y)*(1.-smoothstep(.55,1.,abs(coord.x)));
+        vec3 hot = mix(vec3(1.,.23,.04),vec3(1.,.88,.52),.5+.5*coord.y);
+        rgb = hot*3.4*gaussian(coord.x*1.78)*taper;
     } else {
         float r = length(coord);
-        float angle = atan(coord.y,coord.x+.00001);
-        float arc = angle*5.+clock*6.*side+phase;
-        float wave = .022*sin(arc)+.011*cos(arc*3.);
-        float crown = bell((r-.263-wave)*83.)*pow(.5+.5*sin(arc*.6),2.);
-        float spokes = pow(abs(sin(3.*angle+.32)),37.)*exp(-r*8.);
-        float flare = exp(-abs(coord.y)*99.-abs(coord.x)*2.8);
-        rgb = pearl*9.*bell(r*10.) + ice*(3.6*exp(-r*5.7)+1.24*spokes);
-        rgb += ice*flare*1.87 + violet*(.27*exp(-r*3.5)+crown);
-        if(kind == 2) {
-            float t = max(0.,elapsed-.085);
-            float shock = (1.-exp(-t*4.))*.88;
-            float ring = bell((r-shock)/(.008+.033*shock))*exp(-t*4.);
-            rgb *= .44+1.27*exp(-t*5.);
-            rgb += ice*ring*2.6 + vec3(1.,.72,.46)*6.*bell(r*4.)*exp(-t*6.);
+        if (kind == 1) {
+            rgb = light*3.6*gaussian(r*8.7)+plasma*1.35*gaussian(r*4.6)
+                + scatter*.29*gaussian(r*2.1);
+        } else if (kind == 2) {
+            rgb = vec3(1.,.975,.89)*5.6*gaussian(r*8.4)
+                + vec3(1.,.48,.13)*.94*gaussian(r*4.4)
+                + vec3(1.,.19,.033)*.18*gaussian(r*2.3);
+        } else {
+            rgb = light*2.8*gaussian(r*4.5)+plasma*.79*gaussian(r*2.55);
         }
-        rgb *= 1.-smoothstep(.73,1.,length(coord/vec2(2.25,1.)));
+        rgb *= 1.-smoothstep(.82,1.,r);
     }
-    gl_FragColor = vec4(rgb*strength*(.68+.32*motion),1.);
+    gl_FragColor = vec4(rgb*power*(.78+.22*motion),1.);
 }
