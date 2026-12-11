@@ -1,18 +1,18 @@
 import { cpSync, readFileSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { Script } from 'node:vm'
 import { join } from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
 
-// GitHub Pages serves the root HTML directly. Local Vite runs the same HTML
-// against the source modules so edits still work without regenerating assets.
+const template = () => readFileSync('src/page.html', 'utf8')
+
+// Vite dev and dist use the editable template, never the generated inline code.
 function sourceEntry() {
   return {
     name: 'astra-source-entry',
     transformIndexHtml: {
       order: 'pre',
-      handler(html) {
-        return html.replace(/\.\/assets\/astra\.js(?:\?v=\w+)?/, './src/main.js')
-          .replace(/\.\/assets\/astra\.css(?:\?v=\w+)?/, './src/style.css')
+      handler(html, { filename }) {
+        return filename.endsWith('/index.html') ? template() : html
       },
     },
     writeBundle({dir}) {
@@ -23,18 +23,32 @@ function sourceEntry() {
   }
 }
 
-// The Pages build is one self-contained entry. Keep the old module files
-// available for clients that still have either previous entry in cache.
-function versionEntries() {
+// Pages serves a single document. Keep fonts and the optional sound worker
+// in assets/ alongside older bundles still referenced by cached HTML.
+function inlinePages() {
+  let page
   return {
-    name: 'astra-version-entries',
+    name: 'astra-inline-pages',
+    enforce: 'post',
+    generateBundle(_, bundle) {
+      const js = bundle['astra.js']
+      const css = bundle['astra.css'].source
+      if (js.imports.length || js.dynamicImports.length || /<\/script|<!--/i.test(js.code) || /<\/style/i.test(css)) {
+        this.error('The Pages entry is not safe to inline')
+      }
+      const script = `(function () { "use strict";\n${js.code}\n})();`
+      new Script(script, { filename: 'flight-code.js' })
+      page = template()
+        .replace('<link rel="stylesheet" href="./src/style.css">', () => `<style>${css}</style>`)
+        .replace('<script type="module" src="./src/main.js"></script>', () => `<script id="flight-code">${script}</script>`)
+      if (!page.includes('<script id="flight-code">') || !page.includes('<style>')) {
+        this.error('Missing entry tags in src/page.html')
+      }
+      delete bundle['astra.js']
+      delete bundle['astra.css']
+    },
     writeBundle() {
-      const html = readFileSync('index.html','utf8')
-      const next = html.replace(/(\.\/assets\/astra\.(?:js|css))(?:\?v=\w+)?/g, (_,path)=>{
-        const version = createHash('sha256').update(readFileSync(path)).digest('hex').slice(0,10)
-        return path+'?v='+version
-      })
-      if (next !== html) writeFileSync('index.html',next)
+      writeFileSync('index.html', page)
     },
   }
 }
@@ -68,8 +82,14 @@ export default defineConfig(({mode}) => {
   return {
     base: './',
     publicDir: false,
-    plugins: pages ? [versionEntries()] : [sourceEntry(), socialPreview()],
+    // The worker and font URLs in the inlined code resolve from index.html.
+    ...(pages && {
+      define: { 'import.meta.url': 'document.baseURI' },
+      experimental: { renderBuiltUrl: file => './assets/' + file },
+    }),
+    plugins: pages ? [inlinePages()] : [sourceEntry(), socialPreview()],
     build: {
+      target: 'es2020',
       outDir: pages ? 'assets' : 'dist',
       emptyOutDir: !pages,
       assetsDir: pages ? '' : 'assets',

@@ -121,7 +121,7 @@ footer a {color:inherit; text-underline-offset:3px}
 #loading img {width:198px}
 .progress {margin:28px 0 15px; height:2px; width:205px; background:#53637966}
 .progress i {display:block; background:#ff813e; height:100%; width:4%; transition:width .25s}
-#status {text-align:center; color:#bacadf; font-weight:550; font-size:13px; max-width:min(400px,86vw)}
+#status {text-align:center; overflow-wrap:anywhere; color:#bacadf; font-weight:550; font-size:13px; max-width:min(400px,86vw)}
 #reload {width:180px}
 #touch {display:none}
 

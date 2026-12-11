@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
 
 const root = new URL('https://iamnhuman.github.io/astra6.3supra/')
@@ -17,13 +16,14 @@ function localFile(path, parent = page) {
 }
 
 test('GitHub Pages can serve the root index without a dev server', () => {
-  for (const name of ['astra.js', 'astra.css']) {
-    const path = './assets/'+name
-    const version = createHash('sha256').update(readFileSync(path)).digest('hex').slice(0,10)
-    assert.ok(html.includes(`"${path}?v=${version}"`), 'Outdated version of '+name)
+  const document = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
+  assert.ok(!/<script\b[^>]*\b(?:src=|type="module")/i.test(html))
+  assert.ok(!document.includes('/src/'))
+  assert.ok(document.includes('<style>') && !document.includes('rel="stylesheet"'))
+  for (const [, path] of document.matchAll(/\b(?:src|href)="([^"#]+)"/g)) localFile(path)
+  for (const [, path] of document.matchAll(/url\(\s*["']?([^"'\s)]+)/g)) {
+    if (!path.startsWith('data:')) localFile(path)
   }
-  assert.ok(!html.includes('/src/'))
-  for (const [, path] of html.matchAll(/\b(?:src|href)="([^"#]+)"/g)) localFile(path)
   assert.ok(html.includes(`property="og:url" content="${root}"`))
   const preview = new URL('public/astra-supra.jpg', root)
   localFile(preview)
@@ -43,7 +43,11 @@ test('Published JS and CSS resolve their dependencies under the project URL', ()
       if (!path.startsWith('data:')) localFile(path, parent)
     }
   }
-  const js = readFileSync('assets/astra.js', 'utf8')
+  const js = html.match(/<script id="flight-code">([\s\S]*?)<\/script>/)?.[1]
+  assert.ok(js, 'Missing inline flight code')
+  const worker = js.match(/\.\/assets\/battle-audio-[\w-]+\.js/)?.[0]
+  assert.ok(worker, 'Missing audio worker')
+  localFile(worker)
   assert.ok(!/\b(?:from|import)\s*['"`]\.\//.test(js), 'Pages must boot without external JS chunks')
   for (const path of ['./public/supra.glb','./public/supra-a90.glb','./public/earth/']) assert.ok(js.includes(path), path)
   localFile('./public/supra.glb')

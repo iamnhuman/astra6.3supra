@@ -17,21 +17,30 @@ const fastStart = new URLSearchParams(location.search).has('lite')
 const compact = matchMedia('(pointer:coarse)').matches || navigator.deviceMemory <= 4
 let failed = false
 function fail(err) {
+  if (failed) return
   failed = true
   console.error(err)
   $('#loading').hidden=false
   $('#loading').classList.remove('fade')
-  $('#status').textContent=err.friendly || 'Не удалось подготовить сцену. Проверьте поддержку WebGL 2 и перезагрузите страницу.'
+  const status = $('#status')
+  const reason = String(err?.message || err).trim().slice(0,180)
+  status.textContent = err?.friendly || (status.textContent + ' — ' + reason)
   $('#reload').hidden=false
-  $('#reload').textContent = fastStart ? 'Попробовать снова' : 'Облегчённый запуск'
 }
 
 async function run() {
   $('#status').textContent='Запуск графики'
   $('.progress i').style.width='8%'
-  const renderer = new WebGLRenderer({
-    canvas:surface,powerPreference:'high-performance',alpha:false,antialias:false,
+  const context = surface.getContext('webgl2', {
+    powerPreference: fastStart ? 'default' : 'high-performance',
+    alpha:false, antialias:false, depth:true, stencil:false,
   })
+  if (!context) {
+    $('#reload').textContent = 'Повторить запуск'
+    fail({friendly:'Браузер не смог запустить WebGL 2. Проверьте, включено ли аппаратное ускорение.'})
+    return
+  }
+  const renderer = new WebGLRenderer({canvas:surface, context})
   renderer.debug.onShaderError = (gl,program,vs,fs)=>{
     throw new Error([gl.getProgramInfoLog(program),gl.getShaderInfoLog(vs),gl.getShaderInfoLog(fs)].join('\n'))
   }
