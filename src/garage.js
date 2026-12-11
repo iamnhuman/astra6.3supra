@@ -1,18 +1,23 @@
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { ModelLoader } from './models.js'
 import { Vehicle } from './vehicle.js'
 import { Reentry } from './reentry.js'
 
 // Keep one prepared car per generation. The A90 GLB is only requested on
 // first selection. A late network response must never undo a newer choice.
 export class Garage {
-  constructor(scene, rig, flight, small, original, loader = new GLTFLoader()) {
+  constructor(scene, rig, flight, small, original, loader = new ModelLoader(), pendingA80 = null) {
     this.scene = scene
     this.rig = rig
     this.flight = flight
     this.small = small
     this.loader = loader
-    this.current = this.prepare(original,'a80')
-    this.cars = new Map([['a80',this.current]])
+    this.current = original ? this.prepare(original,'a80') : this.prepare(null,'a70')
+    this.cars = new Map([[this.current.vehicle.id,this.current]])
+    if (!original && pendingA80) {
+      const pending = pendingA80.then(gltf=>this.prepare(gltf.scene,'a80'))
+      this.cars.set('a80',pending)
+      pending.catch(()=>this.cars.delete('a80'))
+    }
     this.request = 0
     scene.add(this.current.vehicle.body)
     rig.seat.fromArray(this.current.vehicle.seat)
@@ -28,9 +33,9 @@ export class Garage {
     const request = ++this.request
     if (this.flight.entering) return false
     if (!this.cars.has(id)) {
-      const pending = id === 'a90'
-        ? this.loader.loadAsync('./public/supra-a90.glb').then(gltf=>this.prepare(gltf.scene,id))
-        : this.prepare(null,id)
+      const path = id === 'a90' ? './public/supra-a90.glb' : './public/supra.glb'
+      const pending = id === 'a70' ? this.prepare(null,id) :
+        this.loader.loadAsync(path).then(gltf=>this.prepare(gltf.scene,id))
       this.cars.set(id,pending)
     }
     const pending = this.cars.get(id)

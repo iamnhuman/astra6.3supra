@@ -1,8 +1,8 @@
 import {
-  BoxGeometry, BufferGeometry, CatmullRomCurve3, CylinderGeometry,
-  DoubleSide, Float32BufferAttribute, Group, MathUtils, Mesh,
+  BoxGeometry, BufferGeometry, CatmullRomCurve3, CylinderGeometry, DataTexture,
+  DoubleSide, Float32BufferAttribute, Group, LinearFilter, LinearMipmapLinearFilter, MathUtils, Mesh,
   MeshPhysicalMaterial, MeshStandardMaterial, SphereGeometry,
-  TorusGeometry, TubeGeometry, Vector3,
+  TorusGeometry, TubeGeometry, Uint8BufferAttribute, Vector3,
 } from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
@@ -71,6 +71,31 @@ function sideGlass(sign,z,t) {
   return [sign*(lerp(glassBase(z),glassTop(z),t)+.05*t*(1-t)), lerp(belt(z),roofY(z),t),z]
 }
 
+// The rectangular sealed beams have a hot centre and vertical prisms.
+// Generate one tiny shared lens map, including mipmaps for distant shots.
+function sealedBeam() {
+  const w=192,h=96
+  const pixels=new Uint8Array(w*h*4)
+  for(let i=0;i<w*h;i++) {
+    const x=(i%w+.5)/w-.5, y=(Math.floor(i/w)+.5)/h-.5
+    const r=Math.hypot(x*1.8,y)
+    const prism=.77+.23*cos(x*TAU*27+.45*sin(y*TAU*4))
+    const fresnel=.72+.28*cos(r*TAU*18)
+    const bulb=1/(1+61*r*r)
+    const falloff=1-MathUtils.smoothstep(Math.max(abs(x),abs(y)),.39,.51)
+    const light=.022+falloff*prism*(.052+.29*fresnel+bulb)
+    const k=4*i
+    pixels[k]=pixels[k+1]=pixels[k+2]=Math.min(255,Math.round(255*light))
+    pixels[k+3]=255
+  }
+  const map=new DataTexture(pixels,w,h)
+  map.minFilter=LinearMipmapLinearFilter
+  map.magFilter=LinearFilter
+  map.generateMipmaps=true
+  map.needsUpdate=true
+  return map
+}
+
 export function buildA70() {
   const root = new Group()
   root.name = 'Supra A70'
@@ -79,12 +104,13 @@ export function buildA70() {
   })
   const lacquer = new MeshPhysicalMaterial({
     color:0xff590e,metalness:.41,roughness:.225,clearcoat:1,clearcoatRoughness:.086,
-    side:DoubleSide,
+    side:DoubleSide,vertexColors:true,
   })
   const seam = mat(0x07080a,.04,.54,{side:DoubleSide})
   const rubber = mat(0x17171b,.04,.63,{side:DoubleSide})
   const leather = mat(0x25262d,.05,.59,{side:DoubleSide})
   const graphite = mat(0x30323a,.47,.28,{side:DoubleSide})
+  const caliper = mat(0xa51916,.38,.27)
   const satin = mat(0x989ead,.79,.3,{side:DoubleSide})
   const chrome = mat(0xd2d8df,.965,.125,{side:DoubleSide})
   const glass = mat(0x122034,.45,.094,{
@@ -95,30 +121,36 @@ export function buildA70() {
   })
   const red = lens(0x930914,0xff0901,1.25)
   const smoked = lens(0x38020a,0xad0007,.15)
-  const amber = lens(0x9e3d06,0xff4802,.69)
+  const signals = [lens(0xc14705,0xff4802,.3),lens(0xc14705,0xff4802,.3)]
+  const indicator = side=>signals[side>0?1:0]
   const ice = lens(0xe8f1ff,0xcce2ff,2.45)
+  const lowBeam = new MeshPhysicalMaterial({
+    color:0x6a7986,roughness:.13,metalness:.53,
+    clearcoat:.85,clearcoatRoughness:.09,
+    emissive:0xfff5df,emissiveIntensity:4.6,emissiveMap:sealedBeam(),
+  })
   const dash = lens(0xbad1ca,0x8bfcdd,1.2)
   const lamps = []
   const exhaust = []
   const batches = new Map()
 
   // Batch rigid surfaces by material. Moving pivots get their own local space.
-  function group(x,y,z) {
+  function group(x,y,z,parent=root) {
     const g = new Group()
     g.position.set(x,y,z)
-    root.add(g)
+    parent.add(g)
     return g
   }
   function emit(part,m,g) {
     if (!batches.has(part)) batches.set(part,new Map())
     const bucket = batches.get(part)
     if (!bucket.has(m)) bucket.set(m,[])
-    g.deleteAttribute('uv')
+    if (!m.emissiveMap) g.deleteAttribute('uv')
     if (!g.index) g.setIndex(Array.from({length:g.attributes.position.count},(_,i)=>i))
     bucket.get(m).push(g)
   }
   function panel(part,m,nu,nv,fn,flip=false) {
-    const pos=[], indices=[], ids=[]
+    const pos=[], indices=[], ids=[], uv=[]
     for (let j=0;j<=nv;j++) {
       for(let i=0;i<=nu;i++) {
         const p=fn(i/nu,j/nv)
@@ -129,6 +161,7 @@ export function buildA70() {
         else {
           ids.push(pos.length/3)
           pos.push(...p)
+          if (m.emissiveMap) uv.push(i/nu,j/nv)
         }
         if (!i || !j) continue
         const a=ids[k-nu-2], c=ids[k-1], d=ids[k]
@@ -138,12 +171,13 @@ export function buildA70() {
     }
     const g = new BufferGeometry()
     g.setAttribute('position',new Float32BufferAttribute(pos,3))
+    if (uv.length) g.setAttribute('uv',new Float32BufferAttribute(uv,2))
     g.setIndex(indices)
     g.computeVertexNormals()
     emit(part,m,g)
   }
   function box(part,m,[x,y,z],[w,h,d],r=0,rx=0,ry=0,rz=0) {
-    const g = r ? new RoundedBoxGeometry(w,h,d,1,r) : new BoxGeometry(w,h,d)
+    const g = r ? new RoundedBoxGeometry(w,h,d,1,Math.min(r,.46*Math.min(w,h,d))) : new BoxGeometry(w,h,d)
     emit(part,m,g.rotateX(rx).rotateY(ry).rotateZ(rz).translate(x,y,z))
   }
   function cylinder(part,m,p,r,h,rx=0,rz=0,n=24) {
@@ -156,6 +190,12 @@ export function buildA70() {
   }
   function ring(part,m,p,r,wire,ry=0,n=48) {
     emit(part,m,new TorusGeometry(r,wire,8,n).rotateY(ry).translate(...p))
+  }
+  function crest(part,m,[x,y,z],size,face) {
+    for (const [w,h,rise,depth] of [[1,.66,0,0],[.274,.617,0,.03],[.777,.312,.22,.027]]) {
+      const oval=new TorusGeometry(1,.054,5,28)
+      emit(part,m,oval.scale(w*size,h*size,size).translate(x,y+rise*size,z+face*depth*size))
+    }
   }
 
   const hull='shell_', cabin='cabin_', nose='bumper_F_', tail='bumper_R_', wing='wing_'
@@ -236,7 +276,7 @@ export function buildA70() {
     box(hull,rubber,side(-.402,.765),[.015,.049,.178],.007)
     box(hull,graphite,side(-.402,.771,.007),[.017,.024,.153],.007)
     box(nose,rubber,side(1.89,.539,.007),[.026,.052,.152],.009)
-    box(nose,amber,side(1.89,.539,.013),[.026,.034,.136],.008)
+    box(nose,indicator(s),side(1.89,.539,.013),[.026,.034,.136],.008)
     box(tail,smoked,side(-1.995,.709,.009),[.028,.054,.17],.011,0,s*.084)
     if (s===1) {
       const cap = [[-1.945,.782],[-1.931,.807],[-1.813,.807],[-1.803,.787],
@@ -345,7 +385,7 @@ export function buildA70() {
       for(const s of edges) {
         const pair=(m,x0,x1,y0,y1,out)=>band(m,...(s===1?[x0,x1]:[-x1,-x0]),y0,y1,out,20)
         pair(rubber,.413,.751,.503,.578,.01)
-        pair(amber,.61,.732,.511,.567,.015)
+        pair(indicator(s),.61,.732,.511,.567,.015)
         pair(satin,.429,.607,.511,.567,.015)
         pair(ice,.443,.602,.522,.558,.02)
         pair(graphite,.564,.721,.224,.344,.008)
@@ -357,9 +397,8 @@ export function buildA70() {
         }
         pair(satin,.418,.74,.488,.495,.012)
       }
-      box(part,graphite,point(0,.591,.016),[.064,.042,.017],.007)
-      box(part,chrome,point(0,.591,.027),[.048,.025,.005],.002)
-      box(part,red,point(0,.591,.031),[.026,.014,.003])
+      emit(part,seam,new SphereGeometry(1,24,12).scale(.045,.029,.008).translate(...point(0,.594,.007)))
+      crest(part,chrome,point(0,.594,.016),.042,1)
     } else {
       cap(graphite,sill,.242,.005)
       band(seam,-.785,.785,.656,.815,.008)
@@ -372,7 +411,7 @@ export function buildA70() {
         for(let j=0;j<3;j++) {
           const y=.67+.0445*j
           band(red,s<0?-.647:.224,s<0?-.224:.647,y,y+.034,.025)
-          band(j===2?amber:smoked,s<0?-.753:.655,s<0?-.655:.753,y,y+.033,.025)
+          band(j===2?indicator(s):smoked,s<0?-.753:.655,s<0?-.655:.753,y,y+.033,.025)
           band(smoked,s<0?-.653:.217,s<0?-.217:.653,y+.034,y+.041,.028)
         }
         band(satin,s<0?-.301:.223,s<0?-.223:.301,.669,.747,.031)
@@ -420,12 +459,15 @@ export function buildA70() {
     const face=(x,y,z)=>[x,-.091+cos(tilt)*y-sin(tilt)*z,.209+sin(tilt)*y+cos(tilt)*z]
     box(axis,seam,face(0,0,.075),[.271,.154,.051],.012,tilt)
     box(axis,chrome,face(0,0,.102),[.244,.134,.014],.006,tilt)
-    box(axis,ice,face(0,0,.112),[.223,.119,.012],.006,tilt)
+    panel(axis,lowBeam,24,8,(u,v)=>{
+      const x=2*u-1, y=2*v-1
+      return face(.1115*x,.0595*y,.113+.006*(1-x*x)+.001*(1-y*y))
+    })
     for(let j=-6;j<=6;j++) {
-      box(axis,satin,face(j*.016,0,.119),[.002,.113,.002],0,tilt)
+      box(axis,satin,face(j*.016,0,.121),[.0012,.113,.001],0,tilt)
     }
     for(const y of [-.031,.029]) box(axis,satin,face(0,y,.12),[.214,.002,.002],0,tilt)
-    lamps.push([s*.573,.752,2.122,0xdce7ff,.49,1])
+    lamps.push([s*.573,.752,2.094,0xfff5df,.46,1])
   }
 
   // Roof, sloping liftback, black window matrix and the narrow B-pillar.
@@ -479,8 +521,9 @@ export function buildA70() {
   box(wing,rubber,[0,1.001,-2.189],[.492,.025,.011],.004)
   box(wing,red,[0,1.002,-2.196],[.464,.015,.006])
 
-  // Each axle spins as a unit. The lathed tyre includes the sidewall roll,
-  // shoulders and four channels. Brake callipers stay on the chassis.
+  // The front hubs turn independently about their kingpins. The brake
+  // callipers follow the steering angle but don't rotate with the rotors.
+  const knuckles=[]
   const tyreSection=[
     [-.091,.198],[-.107,.221],[-.113,.25],[-.114,.281],[-.11,.298],[-.102,.309],[-.092,.316],
     [-.082,.32],[-.063,.321],[-.061,.315],[-.056,.315],[-.054,.321],
@@ -490,18 +533,28 @@ export function buildA70() {
     [.092,.316],[.102,.309],[.11,.298],[.114,.281],[.113,.25],[.107,.221],[.091,.198],
   ]
   for(const z of axles) {
-    const axle=group(0,hubY,z)
-    axle.name=z>0?'front_axle':'rear_axle'
-    axes.push(axle)
+    const rearAxle=z<0 ? group(0,hubY,z) : null
+    if (rearAxle) {
+      rearAxle.name='rear_axle'
+      axes.push(rearAxle)
+    }
     for(const s of edges) {
-      const x0 = .743
+      const x0 = rearAxle ? .743 : 0
+      const knuckle=rearAxle ? null : group(s*.743,hubY,z)
+      const axle=rearAxle || group(0,0,0,knuckle)
+      if(knuckle) {
+        knuckle.name='knuckle_'+s
+        axle.name='front_hub_'+s
+        knuckles.push(knuckle)
+        axes.push(axle)
+      }
       const at=(x,r=0,a=0)=>[s*(x0+x),r*cos(a),r*sin(a)]
       const rim=(m,x,r,wire,n=64)=>ring(axle,m,at(x),r,wire,PI/2,n)
       panel(axle,rubber,80,tyreSection.length-1,(u,v)=>{
         const [x,r]=tyreSection[Math.round(v*(tyreSection.length-1))]
         return at(x,r,u*TAU)
       },s<0)
-      for(const r of [.237,.245,.286,.292]) rim(rubber,.113,r,.002)
+      for(const r of [.237,.245,.286,.292]) rim(rubber,.112,r,.002,48)
       // The bands are cut into the tyre shoulders rather than drawn on screen.
       for(let k=0;k<56;k++) {
         const a=TAU*k/56
@@ -522,8 +575,11 @@ export function buildA70() {
           cylinder(axle,seam,at(.061,r,a+1.8*r),.0033,.002,0,PI/2,6)
         }
       }
-      box(hull,graphite,[s*.808,hubY+.018,z-.126],[.048,.128,.09],.019,-.14)
-      box(hull,satin,[s*.834,hubY+.018,z-.135],[.007,.089,.031],.003,-.14)
+      const brake=(x,y,dz)=>[s*(x0+x),(knuckle?0:hubY)+y,(knuckle?0:z)+dz]
+      box(knuckle || hull,caliper,brake(.05,.018,-.126),[.04,.128,.09],.017,-.14)
+      for(const y of [-.012,.008,.028]) {
+        box(knuckle || hull,satin,brake(.071,y,-.131),[.003,.006,.042],.001,-.14)
+      }
       rim(chrome,.106,.205,.009)
       rim(satin,.089,.195,.012)
       panel(axle,chrome,64,1,(u,v)=>at(lerp(.03,.109,v),lerp(.19,.201,v),TAU*u))
@@ -541,7 +597,7 @@ export function buildA70() {
         for(const edge of [0,1]) {
           panel(axle,graphite,7,1,(u,v)=>{
             const [x,y,z]=spoke(u,edge)
-            return [x-.022*v*s,y,z]
+            return [x-.019*v*s,y,z]
           })
         }
         panel(axle,chrome,7,1,(u,v)=>{
@@ -614,6 +670,25 @@ export function buildA70() {
   box(cabin,seam,[driver,.781,.304],[.456,.15,.04],.019)
   box(cabin,graphite,[driver,.871,.342],[.49,.022,.178],.011)
   const needles=[]
+  // Short illuminated strokes keep the dial numbers sharp from the seat
+  // without loading any fonts. The driver faces positive Z, so +X is left.
+  const digits=[63,6,91,79,102,109,125,7,127,111]
+  const strokes=[[0,2,1.5,.25],[.75,1,.25,1.8],[.75,-1,.25,1.8],
+    [0,-2,1.5,.25],[-.75,-1,.25,1.8],[-.75,1,.25,1.8],[0,0,1.5,.25]]
+  function numeral(x,y,value) {
+    const label=String(value)
+    for(let i=0;i<label.length;i++) {
+      const bits=digits[Number(label[i])]
+      for(let k=0;k<strokes.length;k++) {
+        if(!(bits & (1<<k))) continue
+        const [dx,dy,w,h]=strokes[k]
+        const offset=dx+2.44*(i-(label.length-1)*.5)
+        panel(cabin,dash,1,1,(u,v)=>[
+          x-.0022*(offset+(u-.5)*w),y+.0022*(dy+(v-.5)*h),.272,
+        ])
+      }
+    }
+  }
   for(const d of [-.171,-.066,.066,.171]) {
     const r=abs(d)>.1?.037:.062, x=driver+d
     cylinder(cabin,seam,[x,.781,.281],r,.012,PI/2)
@@ -623,8 +698,9 @@ export function buildA70() {
       const angle=lerp(-2.34,2.34,j/ticks)
       const big=!(j%4)
       const mark=j>ticks*.82?red:dash
-      box(cabin,mark,[x+r*.846*sin(angle),.781+r*.846*cos(angle),.273],
-        [big?.0024:.0013,r*(big?.189:.09),.001],0,0,0,-angle)
+      box(cabin,mark,[x-r*.846*sin(angle),.781+r*.846*cos(angle),.273],
+        [big?.0024:.0013,r*(big?.189:.09),.001],0,0,0,angle)
+      if(r>.04 && big) numeral(x-r*.599*sin(angle),.781+r*.599*cos(angle),d<0?j:j/4)
     }
     if(r>.04) {
       const hand=group(x,.781,.267)
@@ -642,10 +718,37 @@ export function buildA70() {
   wheel.rotation.x=.279
   ring(wheel,rubber,[0,0,0],.168,.018,0,56)
   box(wheel,leather,[0,0,-.012],[.158,.086,.054],.023)
-  box(wheel,satin,[0,0,-.04],[.041,.019,.004],.001)
+  crest(wheel,satin,[0,0,-.041],.025,-1)
   for(const s of edges) {
     box(wheel,graphite,[s*.113,-.004,.006],[.117,.044,.026],.012,0,0,-s*.08)
     box(wheel,leather,[s*.056,-.092,.006],[.039,.14,.024],.011,0,0,s*.244)
+  }
+
+  // Bake the contact shadows of the trim, lower sill and spoiler into
+  // linear vertex colours, so changing paint preserves those recesses.
+  function shadeBody(g,part) {
+    const p=g.attributes.position
+    const colors=new Uint8Array(p.count*3)
+    const near=(d,range)=>Math.max(0,1-abs(d)/range)**2
+    for(let i=0;i<p.count;++i) {
+      const x=abs(p.getX(i)), y=p.getY(i), z=p.getZ(i)
+      let light=1
+      if (part===tail && y>.76) {
+        light*=1-.49*near(z+2.073,.32)*near(y-.876,.21)
+      }
+      if (part===hood || part==='fender_R_' || part==='fender_L_') {
+        light*=1-.37*near(z-screen,.186)
+        light*=1-.22*near(x-.573,.182)*near(z-1.82,.23)
+      }
+      if (x>.685 && y<.9) {
+        light*=1-.58*near(abs(y-molding(z))-.023,.045)
+        light*=1-.31*near(y-.184,.09)
+        light*=1-.25*near(y-belt(z),.082)
+      }
+      if (y<.3) light*=lerp(.51,1,MathUtils.smoothstep(y,.10,.30))
+      colors.fill(Math.round(255*light),i*3,i*3+3)
+    }
+    g.setAttribute('color',new Uint8BufferAttribute(colors,3,true))
   }
 
   // Preserve names used by the re-entry simulation to detach body panels.
@@ -654,6 +757,7 @@ export function buildA70() {
     let index=0
     for(const [m,shapes] of byMaterial) {
       const g=shapes.length===1?shapes[0]:mergeGeometries(shapes)
+      if(m===lacquer) shadeBody(g,part)
       const mesh=new Mesh(g,m)
       mesh.name=(group===root?part:part.name+'_')+index++
       mesh.castShadow=mesh.receiveShadow=!m.transparent
@@ -665,17 +769,25 @@ export function buildA70() {
     lacquer.metalness=metal
     lacquer.roughness=rough
   }
-  let raised=0
+  let raised=0,steer=0,blink=0
   function update(dt,flight,controls,rig) {
     const motion=rig.reduced?0:1
     for(const axle of axes) axle.rotation.x+=dt*.29*flight.speed*motion
+    steer=damp(steer,-controls.turn*.153,7,dt)
+    for(const pivot of knuckles) pivot.rotation.y=steer*(1+steer*pivot.position.x*.4)
+    blink=abs(controls.turn)>.23?(blink+dt)%.82:0
+    for(const s of edges) {
+      const on=s*controls.turn<-.23 && (rig.reduced || blink<.41)
+      indicator(s).emissiveIntensity=on?3.25:.3
+    }
     wheel.rotation.z=damp(wheel.rotation.z,controls.turn*1.23,8,dt)
-    needles[0].rotation.z=1.76-4.02*clamp(flight.speed/30,0,1)
-    needles[1].rotation.z=1.11-2.4*clamp(flight.speed/30,0,1)-flight.thrust*.95
+    needles[0].rotation.z=-2.34+4.68*clamp(flight.speed/32,0,1)
+    needles[1].rotation.z=clamp(-1.48+3.31*flight.speed/30+flight.thrust*.86,-2.34,2.34)
     glass.opacity=rig.cockpit?.04:.64
     red.emissiveIntensity=1.25+3.45*Math.max(0,-flight.thrust)
     raised=rig.reduced?1:Math.min(1,raised+dt*1.76)
     const lift=MathUtils.smoothstep(raised,0,1)
+    lowBeam.emissiveIntensity=4.6*MathUtils.smoothstep(lift,.46,1)
     for(const pod of pods) pod.rotation.x=-.548*lift
   }
   return {root,paint,update,lamps,exhaust,seat:[-driver,.414,.31]}

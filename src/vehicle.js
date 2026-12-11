@@ -6,6 +6,7 @@ import {
 import vertexShader from './shaders/plume.vert?raw'
 import fragmentShader from './shaders/plume.frag?raw'
 import { buildA70 } from './a70.js'
+import { finishA80 } from './a80.js'
 import { buildA90 } from './a90.js'
 
 export const paints = [
@@ -33,7 +34,8 @@ function numberPlate() {
     ctx.strokeStyle = '#919ca7'
     ctx.lineWidth = 7
     ctx.beginPath()
-    ctx.roundRect(12,12,1000,232,20)
+    if (ctx.roundRect) ctx.roundRect(12,12,1000,232,20)
+    else ctx.rect(12,12,1000,232)
     ctx.stroke()
     ctx.font = 'italic 900 180px Arial, sans-serif'
     ctx.fillStyle = '#f4f8ff'
@@ -165,7 +167,6 @@ export class Vehicle {
     const meshes = []
     model.updateMatrixWorld(true)
     model.traverse(mesh=>{ if(mesh.isMesh) meshes.push(mesh) })
-    // Each pair of wheels is a single mesh centered on the axle.
     const pivot = (x,y,z) => {
       const root = new Group()
       root.position.set(x,y,z)
@@ -173,7 +174,6 @@ export class Vehicle {
       return root
     }
     this.steering = pivot(.347,.805,.132)
-    this.wheels = [pivot(0,.371,1.303),pivot(0,.371,-1.242)]
     this.tacho = pivot(.343,.838,.365)
     this.speedo = pivot(.223,.807,.358)
     this.fixture.add(model)
@@ -187,13 +187,8 @@ export class Vehicle {
       if (mesh.name.includes('esta80_steer')) this.steering.attach(mesh)
       if (mesh.name.includes('needle_tacho')) this.tacho.attach(mesh)
       if (mesh.name.includes('needle_speedo')) this.speedo.attach(mesh)
-      if (['esta80_chargespeed_wheel','Scene_-_Root.004','1disk.001'].includes(m.name)) {
-        mesh.geometry.computeBoundingBox()
-        const center = mesh.geometry.boundingBox.getCenter(new Vector3())
-        this.fixture.worldToLocal(mesh.localToWorld(center))
-        this.wheels[center.z > 0 ? 0 : 1].attach(mesh)
-      }
     }
+    this.runningGear = finishA80(this.fixture,meshes,this.materials)
   }
   paint(index) {
     const [,hex,metal,rough] = paints[index]
@@ -251,8 +246,7 @@ export class Vehicle {
   }
 
   updateA80(dt,flight,controls,rig) {
-    const m = rig.reduced ? 0 : 1
-    for (const wheel of this.wheels) wheel.rotation.x += dt*.29*flight.speed*m
+    this.runningGear.update(dt,flight,controls,rig)
     this.steering.rotation.z = MathUtils.damp(this.steering.rotation.z,controls.turn*1.3,8,dt)
     this.tacho.rotation.z = MathUtils.damp(this.tacho.rotation.z,-1.8+flight.speed*.09+flight.thrust*.8,8,dt)
     this.speedo.rotation.z = -1.84+flight.speed*.132

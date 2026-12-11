@@ -224,8 +224,8 @@ export class Interface {
       const {model,name} = button.dataset
       for (const other of buttons) other.removeAttribute('aria-busy')
       button.setAttribute('aria-busy','true')
-      if (!garage.cars.has(model) && model==='a90') {
-        status.textContent='Загрузка GR Supra…'
+      if (model!=='a70' && model!==garage.current.vehicle.id) {
+        status.textContent='Загрузка '+name+'…'
         if (!this.paused) this.message(status.textContent)
       }
       try {
@@ -244,7 +244,9 @@ export class Interface {
       }
     }
     buttons.forEach((button,index)=>button.onclick=()=>chooseCar(index,true))
-    mark(models,1)
+    const selected = buttons.findIndex(b=>b.dataset.model===garage.current.vehicle.id)
+    mark(models,selected)
+    currentCar.textContent=status.textContent=buttons[selected].dataset.name
     const paint = i=>{
       garage.current.vehicle.paint(i)
       mark($('#paints'),i)

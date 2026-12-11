@@ -1,5 +1,5 @@
 import {
-  DirectionalLight, HalfFloatType, HemisphereLight, LinearFilter, MathUtils,
+  DataTexture, DirectionalLight, HalfFloatType, HemisphereLight, LinearFilter, MathUtils,
   Matrix3, Matrix4, Mesh, PlaneGeometry, PMREMGenerator, Quaternion, RepeatWrapping,
   ShaderMaterial, SRGBColorSpace, TextureLoader, Vector2, Vector3,
   WebGLRenderTarget,
@@ -25,19 +25,48 @@ const textures = {
   lunar: ['moon.jpg',null,true],
 }
 
-export async function loadMaps(small, progress) {
-  const loader = new TextureLoader()
+// All uniforms have a usable value before any image arrives. The globe can
+// render during a slow download, and each map replaces only its own sampler.
+export function prepareMaps(small, progress, loader = new TextureLoader()) {
   const maps = {}
-  await Promise.all(Object.entries(textures).map(async ([key, [file, low, srgb]]) => {
-    const tex = await loader.loadAsync('./public/earth/' + ((small && low) || file))
-    if (srgb) tex.colorSpace = SRGBColorSpace
-    tex.wrapS = RepeatWrapping
-    if (key === 'clouds' || key === 'milkyWay') tex.wrapT = RepeatWrapping
-    if (['daylight','clouds','cityLights','terrain','oceans'].includes(key)) tex.anisotropy = small ? 2 : 8
+  const fallback = {
+    daylight:[30,59,117], cityLights:[0,0,0], terrain:[128,128,255], clouds:[0,0,0],
+    oceans:[255,255,255], milkyWay:[0,0,0], lunar:[164,164,164],
+  }
+  for (const [key,rgb] of Object.entries(fallback)) {
+    const tex = new DataTexture(new Uint8Array([...rgb,255]),1,1)
+    if (textures[key][2]) tex.colorSpace = SRGBColorSpace
+    tex.needsUpdate = true
     maps[key] = V(tex)
-    progress()
-  }))
-  return maps
+  }
+  async function replace(key,file) {
+    try {
+      const tex = await loader.loadAsync('./public/earth/' + file)
+      if (textures[key][2]) tex.colorSpace = SRGBColorSpace
+      tex.wrapS = RepeatWrapping
+      if (key==='clouds' || key==='milkyWay') tex.wrapT = RepeatWrapping
+      if (['daylight','clouds','cityLights','terrain','oceans'].includes(key)) tex.anisotropy = small ? 2 : 4
+      maps[key].value.dispose()
+      maps[key].value = tex
+    } catch (error) {
+      console.warn('Не удалось загрузить карту',file,error)
+    }
+  }
+  const first = ['daylight','milkyWay','oceans','clouds']
+  const requests = first.map(key=>replace(key,textures[key][1] || textures[key][0]).then(progress))
+  // Colour, the water mask and the stars get a head start before the first frame.
+  const ready = Promise.all(requests.slice(0,3))
+  async function refine() {
+    await Promise.all(['terrain','cityLights','lunar'].map(key=>replace(key,textures[key][0])))
+    if (!small) {
+      for (const [i,key] of first.entries()) {
+        if (!textures[key][1]) continue
+        await requests[i]
+        await replace(key,textures[key][0])
+      }
+    }
+  }
+  return {maps, ready, refine}
 }
 
 // Define a local tangent plane, north toward the initial camera's vanishing point.

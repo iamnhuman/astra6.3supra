@@ -23,7 +23,8 @@ function sourceEntry() {
   }
 }
 
-// A cached entry module can refer to chunks removed by a later Pages deploy.
+// The Pages build is one self-contained entry. Keep the old module files
+// available for clients that still have either previous entry in cache.
 function versionEntries() {
   return {
     name: 'astra-version-entries',
@@ -70,7 +71,9 @@ export default defineConfig(({mode}) => {
     plugins: pages ? [versionEntries()] : [sourceEntry(), socialPreview()],
     build: {
       outDir: pages ? 'assets' : 'dist',
+      emptyOutDir: !pages,
       assetsDir: pages ? '' : 'assets',
+      chunkSizeWarningLimit: 1000,
       rolldownOptions: {
         input: pages ? ['src/main.js', 'src/style.css'] : 'index.html',
         output: {
@@ -79,13 +82,6 @@ export default defineConfig(({mode}) => {
             assetFileNames: file => file.names.some(name => name.endsWith('.css'))
               ? 'astra.css' : '[name]-[hash][extname]',
           }),
-          codeSplitting: {
-            groups: [
-              { name:'three-core', test:/three\/build\/three\.core\.js/, priority:2 },
-              { name:'three-renderer', test:/three\/build\/three\.module\.js/, priority:1 },
-              { name:'gltf', test:/three\/examples\/jsm\/loaders/ },
-            ],
-          },
         },
       },
     },

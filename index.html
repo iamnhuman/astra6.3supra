@@ -177,9 +177,46 @@
   <div id="loading">
     <img src="./public/astra.svg" alt="Astra">
     <div class="progress"><i></i></div>
-    <div id="status">Подготовка к полёту</div>
-    <button id="reload" hidden>Повторить</button>
+    <div id="status" role="status">Загрузка симулятора</div>
+    <button id="reload" hidden>Облегчённый запуск</button>
+    <noscript>Для запуска симулятора включите JavaScript.</noscript>
   </div>
-  <script type="module" src="./assets/astra.js?v=531fce55d5"></script>
+  <script>
+    // This must also work if the entry module never reaches main.js.
+    (() => {
+      const screen = document.getElementById('loading')
+      const status = document.getElementById('status')
+      const retry = document.getElementById('reload')
+      const first = status.textContent
+      retry.onclick = () => {
+        const target = new URL(location.href)
+        target.searchParams.set('lite','1')
+        target.searchParams.set('refresh', Date.now())
+        location.replace(target)
+      }
+      function offline() {
+        if (screen.hidden || status.textContent !== first) return
+        status.textContent = 'Симулятор не загрузился. Проверьте соединение и повторите запуск.'
+        retry.hidden = false
+      }
+      window.addEventListener('error', event => {
+        if (event.target?.tagName !== 'SCRIPT' || status.textContent !== first) return
+        if (event.target.dataset.retry) return offline()
+        const second = document.createElement('script')
+        const url = new URL(event.target.src)
+        url.searchParams.set('refresh',Date.now())
+        second.type = 'module'
+        second.dataset.retry = '1'
+        second.src = url.href
+        document.body.appendChild(second)
+      },true)
+      setTimeout(() => {
+        if (screen.hidden || screen.classList.contains('fade')) return
+        offline()
+        retry.hidden = false
+      },12000)
+    })()
+  </script>
+  <script type="module" src="./assets/astra.js?v=eb92381381"></script>
 </body>
 </html>

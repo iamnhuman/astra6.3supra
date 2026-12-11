@@ -5,6 +5,7 @@ import test from 'node:test'
 import { Box3, PerspectiveCamera, Scene, Texture, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { Flight } from '../src/flight.js'
+import { firstAvailable } from '../src/models.js'
 
 // Give Node the same shader strings as Vite. The geometry and materials are real,
 // but no GPU, DOM or image decoder is needed to exercise the models.
@@ -43,6 +44,17 @@ for (const [id, file] of models) {
       car.body.traverse(node => assert.ok(node.matrixWorld.elements.every(Number.isFinite), node.name))
     }
     checkPose()
+    if (id==='a80') {
+      const {hubs} = car.runningGear
+      assert.equal(hubs.length,4)
+      car.runningGear.update(.1,{speed:12,time:.1},{turn:1},{reduced:false})
+      for (const {front,steering,spin,hub} of hubs) {
+        assert.equal(steering.rotation.y<0,front)
+        assert.ok(spin.rotation.x>0)
+        assert.ok(spin.children.some(p=>p.material.name==='Scene_-_Root.004'))
+        assert.ok(hub.children.some(p=>p.material?.name==='tormoz2.001'))
+      }
+    }
     const bounds = new Box3()
     const colors = new Map()
     car.fixture.traverse(mesh => {
@@ -119,4 +131,26 @@ test('switching keeps the pilot, paint and flight state even when an earlier sel
   flight.entering = true
   assert.equal(await garage.select('a80'),false)
   assert.equal(garage.current.vehicle.id,'a90')
+})
+
+test('a stalled or failed model never blocks first flight and a late A80 can still be selected', { skip }, async t=>{
+  const context = new Proxy({}, {get:()=>()=>context})
+  globalThis.document = {createElement:()=>({getContext:()=>context})}
+  t.after(()=>{ delete globalThis.document })
+  const { Garage } = await import('../src/garage.js')
+  const scene = new Scene(), flight = new Flight()
+  let finish
+  const request = new Promise(resolve=>{finish=resolve})
+  assert.equal(await firstAvailable(request,3),null)
+  assert.equal(await firstAvailable(Promise.reject(new Error('offline')),3),null)
+  const garage = new Garage(scene,{seat:new Vector3()},flight,true,null,null,request)
+  assert.equal(garage.current.vehicle.id,'a70')
+  garage.current.vehicle.paint(4)
+  flight.update(.5)
+  const distance=flight.distance
+  finish({scene:await loadModel('supra.glb')})
+  assert.ok(await garage.select('a80'))
+  assert.equal(garage.current.vehicle.id,'a80')
+  assert.equal(garage.current.vehicle.color,4)
+  assert.equal(flight.distance,distance)
 })

@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { gunzipSync } from 'node:zlib'
 
 const root = new URL('https://iamnhuman.github.io/astra6.3supra/')
 const page = new URL('index.html', root)
@@ -43,10 +44,20 @@ test('Published JS and CSS resolve their dependencies under the project URL', ()
     }
   }
   const js = readFileSync('assets/astra.js', 'utf8')
+  assert.ok(!/\b(?:from|import)\s*['"`]\.\//.test(js), 'Pages must boot without external JS chunks')
   for (const path of ['./public/supra.glb','./public/supra-a90.glb','./public/earth/']) assert.ok(js.includes(path), path)
   localFile('./public/supra.glb')
   localFile('./public/supra-a90.glb')
   for (const [, texture] of js.matchAll(/["']([\w-]+\.(?:jpg|webp))["']/g)) {
     localFile('./public/earth/' + texture)
+  }
+})
+
+test('compressed Supra files expand to the original GLB data', ()=>{
+  for (const file of ['supra.glb','supra-a90.glb']) {
+    const raw = readFileSync('public/'+file)
+    const packed = readFileSync('public/'+file+'.gz')
+    assert.ok(packed.length < raw.length)
+    assert.ok(gunzipSync(packed).equals(raw))
   }
 })

@@ -1,11 +1,11 @@
 import {
   Euler, PCFShadowMap, PerspectiveCamera, Scene, WebGLRenderer,
 } from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { ModelLoader, firstAvailable } from './models.js'
 import { Flight } from './flight.js'
 import { Rig } from './camera.js'
 import { Garage } from './garage.js'
-import { Space, loadMaps } from './space.js'
+import { Space, prepareMaps } from './space.js'
 import { Optics } from './optics.js'
 import { Interface } from './interface.js'
 import { Motes } from './motes.js'
@@ -13,6 +13,7 @@ import { Battle } from './battle.js'
 
 const $ = selector => document.querySelector(selector)
 const surface = $('#space')
+const fastStart = new URLSearchParams(location.search).has('lite')
 const compact = matchMedia('(pointer:coarse)').matches || navigator.deviceMemory <= 4
 let failed = false
 function fail(err) {
@@ -22,10 +23,12 @@ function fail(err) {
   $('#loading').classList.remove('fade')
   $('#status').textContent=err.friendly || 'Не удалось подготовить сцену. Проверьте поддержку WebGL 2 и перезагрузите страницу.'
   $('#reload').hidden=false
-  $('#reload').onclick=()=>location.reload()
+  $('#reload').textContent = fastStart ? 'Попробовать снова' : 'Облегчённый запуск'
 }
 
 async function run() {
+  $('#status').textContent='Запуск графики'
+  $('.progress i').style.width='8%'
   const renderer = new WebGLRenderer({
     canvas:surface,powerPreference:'high-performance',alpha:false,antialias:false,
   })
@@ -38,7 +41,7 @@ async function run() {
     e.preventDefault()
     fail({friendly:'Графический контекст потерян. Перезагрузите сцену.'})
   })
-  const small = compact || renderer.capabilities.maxTextureSize<8192
+  const small = fastStart || compact || renderer.capabilities.maxTextureSize<8192
   const scene = new Scene()
   const cam = new PerspectiveCamera(33,1,.024,200)
   const rig = new Rig(cam)
@@ -46,17 +49,30 @@ async function run() {
   const optics = new Optics(renderer,small)
   const motes = new Motes(scene)
 
-  let progress = 0
-  const item = ()=>$('.progress i').style.width=5+(++progress*10)+'%'
-  const [maps,gltf] = await Promise.all([
-    loadMaps(small,item),
-    new GLTFLoader().loadAsync('./public/supra.glb').then(model=>{item();return model}),
-    document.fonts.ready,
+  let loading = true, progress = 0, images = 0
+  function showProgress() {
+    if (!loading || failed) return
+    $('.progress i').style.width = (10+images*5+progress*50)+'%'
+    $('#status').textContent = fastStart ? 'Подготовка Supra A70' :
+      progress<1 ? 'Загрузка Supra A80 · '+Math.round(progress*100)+'%' : 'Подготовка Земли'
+  }
+  showProgress()
+  const loader = new ModelLoader()
+  const car = fastStart ? null : loader.loadAsync('./public/supra.glb', fraction=>{
+    progress=Math.max(progress,fraction)
+    showProgress()
+  })
+  const { maps, ready, refine } = prepareMaps(small,()=>{images++;showProgress()})
+  const [gltf] = await Promise.all([
+    car && firstAvailable(car,6000),
+    firstAvailable(ready,fastStart ? 300 : 2700),
   ])
+  loading = false
+  $('.progress i').style.width='81%'
   $('#status').textContent='Подготовка освещения'
   await new Promise(resolve=>requestAnimationFrame(resolve))
   const space = new Space(scene,renderer,maps,optics.hdr,small)
-  const garage = new Garage(scene,rig,flight,small,gltf.scene)
+  const garage = new Garage(scene,rig,flight,small,gltf?.scene,loader,car)
   const battle = new Battle(scene,space,small)
   if (small) space.key.shadow.mapSize.setScalar(1024)
 
@@ -127,13 +143,17 @@ async function run() {
   }
 
   step(0)
+  $('#status').textContent='Подготовка первого кадра'
+  $('.progress i').style.width='91%'
   renderer.setRenderTarget(optics.scene)
-  await renderer.compileAsync(scene,cam)
+  await firstAvailable(renderer.compileAsync(scene,cam).catch(fail),5000)
   renderer.setRenderTarget(null)
   if (failed) return
   optics.draw(scene,cam,0)
   $('.progress i').style.width='100%'
   ui.start()
+  if (!gltf && !fastStart) ui.message('Быстрый старт · Supra A70')
+  setTimeout(refine,350)
   let last = 0, wasPaused = false
   function animate(time) {
     if(failed) return
