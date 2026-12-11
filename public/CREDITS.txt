@@ -1,0 +1,7 @@
+Toyota Supra mk4
+Author: Black Snow (https://sketchfab.com/BlackSnow02)
+Source: https://sketchfab.com/3d-models/toyota-supra-mk4-8bebdee25b774067929bb33e648533ac
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+GLB mirror: https://media.githubusercontent.com/media/maxta85/test-game/HEAD/assets/cars/supra_mk4.glb
+Adapted for Astra with baked per-vertex ambient occlusion, new finishes, lights and number plate.

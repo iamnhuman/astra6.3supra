@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+  <meta name="theme-color" content="#060a12">
+  <title>Тест Astra 6.3 · Toyota Supra на орбите</title>
+  <meta name="description" content="Управляйте Toyota Supra MK IV на орбите Земли. Включите форсаж над Японией и попробуйте войти в атмосферу.">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:site_name" content="Astra">
+  <meta property="og:title" content="Тест Astra 6.3 · Toyota Supra на орбите">
+  <meta property="og:description" content="Управляйте Toyota Supra MK IV на орбите Земли. Включите форсаж над Японией и попробуйте войти в атмосферу.">
+  <meta property="og:url" content="/">
+  <meta property="og:image" content="/astra-supra.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="«Тест Astra 6.3». Оранжевая Toyota Supra MK IV на орбите Земли.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Тест Astra 6.3 · Toyota Supra на орбите">
+  <meta name="twitter:description" content="Управляйте Toyota Supra MK IV на орбите Земли. Включите форсаж над Японией и попробуйте войти в атмосферу.">
+  <meta name="twitter:image" content="/astra-supra.jpg">
+  <meta name="twitter:image:alt" content="«Тест Astra 6.3». Оранжевая Toyota Supra MK IV на орбите Земли.">
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4.5 6.5h3l1.7-2.6h5.6l1.7 2.6h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="12.9" r="3.85"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 10l5 5m0-5-5 5"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM15.6 8.9a4.7 4.7 0 0 1 0 6.2m2.8-9.2a8.6 8.6 0 0 1 0 12.2"/></symbol>
+    <symbol id="i-options" viewBox="0 0 24 24"><path d="M3 7.5h4m5 0h9M3 16.5h9m5 0h4"/><circle cx="9.5" cy="7.5" r="2.5"/><circle cx="14.5" cy="16.5" r="2.5"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 5h4v14H6zm8 0h4v14h-4z"/></symbol>
+    <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2.5"/><path d="M8 15.5h8M5.5 9h.1m3.1 0h.1m3.1 0h.1m3.1 0h.1m3.1 0h.1M5.5 12h.1m3.1 0h.1m3.1 0h.1m3.1 0h.1m3.1 0h.1"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-boost" viewBox="0 0 24 24"><path d="m5 18 7-6 7 6M5 11l7-6 7 6"/></symbol>
+    <symbol id="i-level" viewBox="0 0 24 24"><path d="M2 12h7l3 3 3-3h7M6 8a8 8 0 0 1 12 0M6 17a8 8 0 0 0 12 0"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M5 14.5 12 8l7 6.5"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M5 9.5 12 16l7-6.5"/></symbol>
+  </svg>
+
+  <canvas id="space" aria-label="Toyota Supra в полёте над Землёй"></canvas>
+  <div id="hud" hidden>
+    <header>
+      <div class="brand"><img src="/astra.svg" alt="Astra"><span>Тест Astra 6.3</span></div>
+      <div id="compass" aria-label="Курс">
+        <canvas id="tape" width="900" height="110"></canvas>
+        <div class="cursor"></div>
+      </div>
+      <nav class="tools" aria-label="Полёт">
+        <button class="round" id="camera" aria-label="Камера" data-tip="Камера · C" aria-expanded="false"><svg><use href="#i-camera"/></svg></button>
+        <button class="round" id="sound" aria-label="Включить звук" data-tip="Звук · M" aria-pressed="false"><svg><use href="#i-mute"/></svg></button>
+        <button class="round" id="settings" aria-label="Настройки" data-tip="Настройки"><svg><use href="#i-options"/></svg></button>
+        <button class="round" id="full" aria-label="На весь экран" data-tip="На весь экран · F"><svg><use href="#i-full"/></svg></button>
+        <button class="round" id="pause" aria-label="Пауза" data-tip="Пауза · P"><svg><use href="#i-pause"/></svg></button>
+        <div id="cameraList" class="glass" hidden></div>
+      </nav>
+    </header>
+    <div id="entry" hidden>
+      <span id="entryLabel" role="status"></span>
+      <div id="heatTrack"><div></div></div>
+    </div>
+    <div class="instruments">
+      <div class="velocity">
+        <div class="caption">Скорость</div>
+        <div class="reading"><span id="speed">7.66</span><small>км/с</small></div>
+        <div id="tach"></div>
+      </div>
+      <button id="help" aria-label="Управление">
+        <span><kbd data-key="KeyW">W</kbd><kbd data-key="KeyS">S</kbd>Тяга</span>
+        <span><kbd data-key="KeyA">A</kbd><kbd data-key="KeyD">D</kbd>Поворот</span>
+        <span><kbd data-key="ArrowUp">↑</kbd><kbd data-key="ArrowDown">↓</kbd>Тангаж</span>
+        <span><kbd data-key="ShiftLeft">Shift</kbd>Форсаж</span>
+        <span class="dive-key"><kbd>B</kbd>Спуск</span>
+        <span class="shortcut"><svg><use href="#i-keyboard"/></svg><span>Управление</span></span>
+      </button>
+      <div class="altimeter">
+        <div>
+          <div class="caption">Высота</div>
+          <div class="reading"><span id="alt">420</span><small>км</small></div>
+        </div>
+        <canvas id="attitude" width="300" height="300" aria-label="Авиагоризонт"></canvas>
+      </div>
+    </div>
+    <div id="touch">
+      <div id="stick" aria-label="Джойстик направления"><div></div></div>
+      <div id="throttle">
+        <button data-hold="Space" aria-label="Стабилизация"><svg><use href="#i-level"/></svg></button>
+        <button data-hold="ShiftLeft" aria-label="Форсаж"><svg><use href="#i-boost"/></svg></button>
+        <button data-hold="KeyW" aria-label="Ускорение"><svg><use href="#i-up"/></svg></button>
+        <button data-hold="KeyS" aria-label="Торможение"><svg><use href="#i-down"/></svg></button>
+      </div>
+    </div>
+  </div>
+  <button id="restore" class="round" hidden aria-label="Показать приборы"><svg><use href="#i-level"/></svg></button>
+  <output id="notice" aria-live="polite"></output>
+  <dialog id="panel" class="glass">
+    <button class="round" id="close" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button>
+    <section id="paused">
+      <h1>Пауза</h1>
+      <p>Toyota Supra MK IV</p>
+      <button class="primary" id="play">Продолжить полёт</button>
+      <div class="menu">
+        <button id="dive"><span>Войти в атмосферу</span><kbd>B</kbd></button>
+        <button data-open="controls">Управление</button>
+        <button data-open="options">Настройки</button>
+        <button id="reset">Начать заново</button>
+      </div>
+    </section>
+    <section id="options" hidden>
+      <h1>Настройки</h1>
+      <label class="label" for="paints">Toyota Supra MK IV <span id="paintName"></span></label>
+      <div id="paints"></div>
+      <div class="label">Участок орбиты</div>
+      <div class="choices" id="places"><button>Япония<small>День</small></button><button>Италия<small>Закат</small></button><button>США<small>Ночь</small></button></div>
+      <div class="label">Разрешение</div>
+      <div class="choices" id="quality"><button>Авто</button><button>Эконом</button><button>Макс.</button></div>
+      <div class="menu">
+        <button id="clean">Скрыть интерфейс <kbd>H</kbd></button>
+        <button data-open="controls">Управление</button>
+      </div>
+      <footer><a href="/CREDITS.txt" target="_blank" rel="noopener">Модель</a><span>·</span><a href="/earth/CREDITS.txt" target="_blank" rel="noopener">Карты и текстуры</a></footer>
+    </section>
+    <section id="controls" hidden>
+      <h1>Управление</h1>
+      <div id="keys"></div>
+      <p class="touch-detail">Левый джойстик меняет направление. Справа расположены стабилизация, форсаж и кнопки тяги. Ведите пальцем по экрану для обзора, двумя пальцами меняйте масштаб.</p>
+      <details>
+        <summary>Геймпад</summary>
+        <p>Левый стик меняет курс и тангаж, правый вращает камеру. Курки регулируют тягу, верхние бамперы отвечают за крен.</p>
+        <p>Нижняя кнопка включает форсаж, правая выравнивает машину, левая меняет ракурс. Start ставит полёт на паузу.</p>
+      </details>
+      <button id="understood" class="primary">К полёту</button>
+    </section>
+  </dialog>
+  <div id="loading">
+    <img src="/astra.svg" alt="Astra">
+    <div class="progress"><i></i></div>
+    <div id="status">Подготовка к полёту</div>
+    <button id="reload" hidden>Повторить</button>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+Earth, Moon and sky textures
+
+© Solar System Scope (INOVE), based on NASA elevation and imagery data,
+including the Blue Marble collection.
+https://www.solarsystemscope.com/textures/
+
+These textures and the adaptations listed here are available under the
+Creative Commons Attribution 4.0 International license (CC BY 4.0).
+https://creativecommons.org/licenses/by/4.0/
+
+Local file           Source file                 Changes
+day.jpg              8k_earth_daymap.jpg         Renamed
+day-4k.webp          8k_earth_daymap.jpg         Resized and encoded as WebP
+night.jpg            8k_earth_nightmap.jpg       Resized and encoded as JPEG
+clouds.webp          8k_earth_clouds.jpg         Encoded as WebP
+clouds-4k.webp       8k_earth_clouds.jpg         Resized and encoded as WebP
+normal.webp          8k_earth_normal_map.tif    Resized, Y axis converted
+                                                 to OpenGL, encoded as WebP
+water.webp           8k_earth_specular_map.tif  Resized and encoded as WebP
+moon.jpg             2k_moon.jpg                 Renamed
+stars.jpg            8k_stars_milky_way.jpg      Renamed
+stars-4k.jpg         8k_stars_milky_way.jpg      Resized in linear light
+                                                 and encoded as JPEG
+
+The original files can be found at
+https://www.solarsystemscope.com/textures/download/
+followed by the corresponding source filename.
