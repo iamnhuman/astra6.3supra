@@ -4,6 +4,12 @@
 
 Для первого запуска выполните `npm ci` и `npm run dev`. Откройте адрес, который напечатает Vite. Понадобится браузер с WebGL 2. Все модели, карты и шрифты хранятся локально.
 
+## GitHub Pages
+
+[Открыть симулятор](https://iamnhuman.github.io/astra6.3supra/). GitHub Pages публикует `index.html` из корня ветки `main`. Страница подключает готовые скрипты, стили и шрифты из `assets/`, а модель, текстуры и превью берёт из `public/`.
+
+После изменений в `src/` или зависимостях выполните `npm run build:pages` и `npm test`. Включите обновлённую папку `assets/` в коммит вместе с исходниками. Для локальной разработки `npm run dev` подключает исходники напрямую.
+
 ## Управление
 
 | Действие | Клавиши |
@@ -46,7 +52,8 @@
 - [Toyota Supra mk4](https://sketchfab.com/3d-models/toyota-supra-mk4-8bebdee25b774067929bb33e648533ac) от Black Snow. В модель добавлено затенение вершин. Материалы, подсветка, номер и подвижные элементы настраиваются в коде. [Атрибуция и лицензия](public/CREDITS.txt).
 - [Solar System Scope](https://www.solarsystemscope.com/textures/) на основе данных NASA. [Перечень карт и изменений](public/earth/CREDITS.txt).
 - Модель и карты распространяются по [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- [Лицензии Three.js и шрифтов](public/licenses.txt).
 
 ## Превью ссылки
 
-Сборка подставляет адрес сайта на Vercel, Netlify и Cloudflare Pages. Для другого хостинга укажите свой домен командой `VITE_SITE_URL=https://ваш-домен.ru npm run build` и разместите содержимое `dist` в корне сайта. Для загрузки превью мессенджеру нужен публичный доступ к странице и файлу `/astra-supra.jpg`.
+В корневом `index.html` указан адрес превью на GitHub Pages. Для Vercel, Netlify и Cloudflare Pages команда `npm run build` подставляет адрес сайта автоматически. Для другого хостинга укажите свой адрес командой `VITE_SITE_URL=https://ваш-домен.ru npm run build` и разместите содержимое `dist` на сайте. Для загрузки превью мессенджеру нужен публичный доступ к странице и файлу `public/astra-supra.jpg`.

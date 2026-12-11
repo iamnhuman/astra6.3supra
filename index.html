@@ -11,8 +11,8 @@
   <meta property="og:site_name" content="Astra">
   <meta property="og:title" content="Тест Astra 6.3 · Toyota Supra на орбите">
   <meta property="og:description" content="Управляйте Toyota Supra MK IV на орбите Земли. Включите форсаж над Японией и попробуйте войти в атмосферу.">
-  <meta property="og:url" content="/">
-  <meta property="og:image" content="/astra-supra.jpg">
+  <meta property="og:url" content="https://iamnhuman.github.io/astra6.3supra/">
+  <meta property="og:image" content="https://iamnhuman.github.io/astra6.3supra/public/astra-supra.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -20,10 +20,10 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Тест Astra 6.3 · Toyota Supra на орбите">
   <meta name="twitter:description" content="Управляйте Toyota Supra MK IV на орбите Земли. Включите форсаж над Японией и попробуйте войти в атмосферу.">
-  <meta name="twitter:image" content="/astra-supra.jpg">
+  <meta name="twitter:image" content="https://iamnhuman.github.io/astra6.3supra/public/astra-supra.jpg">
   <meta name="twitter:image:alt" content="«Тест Astra 6.3». Оранжевая Toyota Supra MK IV на орбите Земли.">
-  <link rel="icon" href="/mark.svg">
-  <link rel="stylesheet" href="/src/style.css">
+  <link rel="icon" href="./public/mark.svg">
+  <link rel="stylesheet" href="./assets/astra.css">
 </head>
 <body>
   <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -45,7 +45,7 @@
   <canvas id="space" aria-label="Toyota Supra в полёте над Землёй"></canvas>
   <div id="hud" hidden>
     <header>
-      <div class="brand"><img src="/astra.svg" alt="Astra"><span>Тест Astra 6.3</span></div>
+      <div class="brand"><img src="./public/astra.svg" alt="Astra"><span>Тест Astra 6.3</span></div>
       <div id="compass" aria-label="Курс">
         <canvas id="tape" width="900" height="110"></canvas>
         <div class="cursor"></div>
@@ -122,7 +122,7 @@
         <button id="clean">Скрыть интерфейс <kbd>H</kbd></button>
         <button data-open="controls">Управление</button>
       </div>
-      <footer><a href="/CREDITS.txt" target="_blank" rel="noopener">Модель</a><span>·</span><a href="/earth/CREDITS.txt" target="_blank" rel="noopener">Карты и текстуры</a></footer>
+      <footer><a href="./public/CREDITS.txt" target="_blank" rel="noopener">Модель</a><span>·</span><a href="./public/earth/CREDITS.txt" target="_blank" rel="noopener">Карты и текстуры</a></footer>
     </section>
     <section id="controls" hidden>
       <h1>Управление</h1>
@@ -137,11 +137,11 @@
     </section>
   </dialog>
   <div id="loading">
-    <img src="/astra.svg" alt="Astra">
+    <img src="./public/astra.svg" alt="Astra">
     <div class="progress"><i></i></div>
     <div id="status">Подготовка к полёту</div>
     <button id="reload" hidden>Повторить</button>
   </div>
-  <script type="module" src="/src/main.js"></script>
+  <script type="module" src="./assets/astra.js"></script>
 </body>
 </html>

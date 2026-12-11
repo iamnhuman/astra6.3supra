@@ -28,7 +28,7 @@ export async function loadMaps(small, progress) {
   const loader = new TextureLoader()
   const maps = {}
   await Promise.all(Object.entries(textures).map(async ([key, [file, low, srgb]]) => {
-    const tex = await loader.loadAsync('/earth/' + ((small && low) || file))
+    const tex = await loader.loadAsync('./public/earth/' + ((small && low) || file))
     if (srgb) tex.colorSpace = SRGBColorSpace
     tex.wrapS = tex.wrapT = RepeatWrapping
     if (['daylight','clouds','cityLights'].includes(key)) tex.anisotropy = small ? 2 : 4

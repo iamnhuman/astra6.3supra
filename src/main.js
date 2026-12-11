@@ -50,7 +50,7 @@ async function run() {
   const item = ()=>$('.progress i').style.width=5+(++progress*10)+'%'
   const [maps,gltf] = await Promise.all([
     loadMaps(small,item),
-    new GLTFLoader().loadAsync('/supra.glb').then(model=>{item();return model}),
+    new GLTFLoader().loadAsync('./public/supra.glb').then(model=>{item();return model}),
     document.fonts.ready,
   ])
   $('#status').textContent='Подготовка освещения'
