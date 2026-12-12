@@ -320,11 +320,15 @@ export class Fracture {
     const near=this.parts.filter(p=>p.arrival<.085)
     const object=new Object3D(), point=new Vector3(), other=new Vector3()
     const anchor=new Vector3(), velocity=new Vector3(), normal=new Vector3()
+    const spray=new Vector3()
     const dt=.002
     for(let i=0;i<launch.count;i++) {
       const early=i%7===0
+      // Alternate fountains on the rim near the strike with later ones
+      // on the moving mantle. Keep the same instance budget on every GPU.
+      const fountain=i%21===1
       const late=!early && i%2===0
-      const source=early ? near : this.parts
+      const source=early || (fountain && !late) ? near : this.parts
       const part=source[Math.floor(random()*source.length)]
       const {rim,count,mesh,vent,delay,arrival,inertia}=part
       const {position}=mesh.geometry.attributes
@@ -347,7 +351,7 @@ export class Fracture {
       pointAt(part,time,object,point,anchor)
       normal.applyQuaternion(object.quaternion)
       pointAt(part,time+dt,object,point,velocity).sub(anchor).divideScalar(dt)
-      const mass=random()
+      const mass=fountain ? .8+.2*random() : random()
       const speed=(early ? .032 : .33+.44*random())*(1.38-.94*mass)
       other.set(random()-.5,random()-.5,random()-.5).normalize()
       // Redirect the inward hemisphere so chips cannot launch through
@@ -357,6 +361,18 @@ export class Fracture {
       const radius=(early ? .00016+.00052*mass : (.0011+.014*mass**4)*inertia)
       launch.setXYZW(i,anchor.x,anchor.y,anchor.z,time)
       impulse.setXYZW(i,velocity.x,velocity.y,velocity.z,radius)
+      if (fountain) {
+        // A large clot pulls a fan of smaller droplets out of the same
+        // opening. Add only outward and tangential velocity to the jet.
+        const end=Math.min(i+3,launch.count-1)
+        while (i<end) {
+          i++
+          spray.set(random()-.5,random()-.5,random()-.5).projectOnPlane(normal)
+          spray.multiplyScalar(.35).addScaledVector(normal,.025+.18*random()).add(velocity)
+          launch.setXYZW(i,anchor.x,anchor.y,anchor.z,time)
+          impulse.setXYZW(i,spray.x,spray.y,spray.z,radius*(.09+.26*random()))
+        }
+      }
     }
     launch.needsUpdate=impulse.needsUpdate=true
   }

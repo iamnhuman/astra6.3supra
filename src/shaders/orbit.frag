@@ -434,6 +434,18 @@ void main() {
         float temperature = max(cooling,exp(-blast*.38)*core);
         color = basalt + lava*(vent+seam*(.74+1.24*plume)+flash*1.8)*temperature;
         color += vec3(1.,.49,.11)*(core*4.1+seam*plume)*temperature*temperature;
+        // On exposed rock the cooling front leaves islands of black glass
+        // above the lava. A second pulse vents along these channels while
+        // the late showers of incandescent boulders break away.
+        float channel = abs(fold.g-.47+.22*(grain.b-.5)+.057*strata);
+        float artery = 1.-smoothstep(.012,.067+min(.06,fwidth(channel)),channel);
+        float release = .42+1.32*fold.b+.46*noise;
+        float surge = exp(-abs(blast-release)*4.)*splitMotion;
+        float exposed = smoothstep(.004,.093,a)*smoothstep(.03,.48,blast);
+        float glass = smoothstep(.49,.76,.68*grain.a+.32*fold.r+.083*blast-.46*core);
+        color = mix(color,basalt,glass*exposed*(1.-seam));
+        color += vec3(2.68,.24,.008)*exposed*temperature*(.43+1.5*surge)*artery;
+        color += vec3(2.2,1.42,.44)*surge*exposed*temperature*(artery+seam)*plume;
     }
     gl_FragColor=vec4(color,1.);
 }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import * as modules from 'node:module'
 import test from 'node:test'
 import {
-  Color, InstancedBufferAttribute, Matrix3, Mesh, MeshBasicMaterial, Scene, Triangle, Vector3,
+  Color, InstancedBufferAttribute, Matrix3, Mesh, MeshBasicMaterial, Scene, Triangle, Vector3, Vector4,
 } from 'three'
 import { SurfaceDamage } from '../src/damage.js'
 import { Fracture, ROCK_END } from '../src/fracture.js'
@@ -48,6 +48,31 @@ test('impact vents, rim chips and late showers keep their timing across quality 
   assert.deepEqual(desktop.parts.map(({mesh})=>mesh.position),pose)
   mobile.dispose()
   desktop.dispose()
+  material.dispose()
+})
+
+test('molten fountains release smaller, diverging droplets from the same moving vent',()=>{
+  const material=new MeshBasicMaterial()
+  const model=new Fracture(313,material,true)
+  const {launch,impulse}=samples(model,450)
+  const vent=new Vector4(), particle=new Vector4()
+  const head=new Vector3(), spray=new Vector3()
+  let early=0, late=0
+  for(let i=0;i<launch.count-3;i++) {
+    vent.fromBufferAttribute(launch,i)
+    if(!vent.equals(particle.fromBufferAttribute(launch,i+3))) continue
+    if(vent.w<2.2) early++
+    if(vent.w>2.5) late++
+    head.fromBufferAttribute(impulse,i)
+    for(let j=i+1;j<=i+3;j++) {
+      assert.ok(vent.equals(particle.fromBufferAttribute(launch,j)))
+      assert.ok(impulse.getW(j)<.36*impulse.getW(i))
+      const spread=spray.fromBufferAttribute(impulse,j).distanceTo(head)
+      assert.ok(spread>.02 && spread<.4)
+    }
+  }
+  assert.ok(early>=6 && late>=6)
+  model.dispose()
   material.dispose()
 })
 

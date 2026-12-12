@@ -128,7 +128,7 @@ export class Rig {
     this.cant = damp(this.cant,bank,speed,dt)
     this.distance = damp(this.distance, scale, 8,dt)
 
-    const thrust = m*flight.boost
+    const thrust = m*flight.boost*(1-MathUtils.smoothstep(this.globe,.08,.62))
     if (view) {
       cam.position.copy(this.seat).applyQuaternion(body.quaternion).add(body.position)
       cam.quaternion.copy(body.quaternion).multiply(q.setFromEuler(angle.set(
@@ -189,6 +189,7 @@ export class Rig {
     // Reserve close clipping for the dashboard. With the exterior camera
     // the extra depth precision keeps distant antennae and panels stable.
     cam.near = view ? .024 : .35
+    cam.far = 1100
     cam.aspect = aspect
     cam.updateProjectionMatrix()
     cam.updateMatrixWorld()

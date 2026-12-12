@@ -16,6 +16,7 @@ const frame = new Matrix4()
 const rotation = new Quaternion()
 const END = 7.2
 const PULSE = .43
+const FLASH = .23
 
 // Use the same lens, local tangent frame, and Earth radius as orbit.frag.
 // A ray above the visible limb (or facing away from Earth) never strikes it.
@@ -43,7 +44,10 @@ export class Battle {
     this.target = new Vector2(.22,-.46)
     this.point = new Vector3()
     this.strike = new Quaternion()
-    this.onEarth = false
+    this.onEarth = this.onSatellite = false
+    this.contact = null
+    this.anchor = new Vector3()
+    this.local = new Vector3()
     this.pulse = this.duration = 0
     this.backdrop = new Scene()
     this.chunks = null
@@ -56,10 +60,10 @@ export class Battle {
       uniforms, vertexShader:crustVertex, fragmentShader:crustFragment,
       defines:{FRACTURE:1}, side:DoubleSide,
     })
-    const pebble = new IcosahedronGeometry(1)
+    const pebble = new IcosahedronGeometry(1, small ? 0 : 1)
     const geometry = new InstancedBufferGeometry().copy(pebble)
     pebble.dispose()
-    const strip = new PlaneGeometry(2,1,1,small ? 1 : 3)
+    const strip = new PlaneGeometry(2,1,1,small ? 3 : 6)
     const trails = new InstancedBufferGeometry().copy(strip)
     strip.dispose()
     geometry.instanceCount = trails.instanceCount = small ? 450 : 1350
@@ -90,12 +94,50 @@ export class Battle {
 
   fire() {
     if (!this.armed) return false
+    if (this.contact?.struck) this.cancelPulse()
     this.pulse = PULSE
     return true
   }
 
   cancelPulse() {
     this.pulse = this.duration = 0
+    this.contact = null
+    this.onSatellite = false
+  }
+
+  // Store a shot in the fixed world frame. The car can travel several
+  // metres between launch and contact, even at the local encounter scale.
+  satellitePoint(satellites,camera,shooting,held,dt) {
+    if (!this.armed || !satellites) {
+      this.contact = null
+      return null
+    }
+    if (!shooting) this.contact = null
+    const previous = this.contact
+    if (!previous || (previous.struck && held && this.duration>=previous.until)) {
+      const hit = satellites.pick(this.target,camera)
+      if (!hit || !shooting) {
+        this.contact = null
+        return hit?.point ?? null
+      }
+      if (previous && hit.site===previous.site) return hit.point
+      this.anchor.copy(hit.point)
+      if (satellites.toWorld) satellites.toWorld(this.anchor)
+      else if (satellites.origin) this.anchor.add(satellites.origin)
+      this.contact = {site:hit.site,point:this.local,struck:false}
+    }
+    const contact = this.contact
+    this.local.copy(this.anchor)
+    if (satellites.toLocal) satellites.toLocal(this.local)
+    else if (satellites.origin) this.local.sub(satellites.origin)
+    if (!contact.struck && dt>0 && this.duration>=TRAVEL) {
+      // Let the pulse finish on the wreck. Never send its remaining energy
+      // through the now-empty pixel to the surface behind the satellite.
+      contact.struck = true
+      contact.until = this.duration+Math.max(FLASH,this.pulse)
+      satellites.strike(contact)
+    }
+    return this.local
   }
 
   split() {
@@ -132,7 +174,7 @@ export class Battle {
     this.beam.hide()
   }
 
-  update(dt,vehicle,rig,held) {
+  update(dt,vehicle,rig,held,satellites=null) {
     const space = this.space, u = space.uniforms
     if (this.active) {
       this.time += dt
@@ -151,17 +193,19 @@ export class Battle {
     this.pulse = Math.max(0,this.pulse-dt)
     this.duration = shooting ? this.duration+live : 0
     const exposure = Math.min(live,Math.max(0,this.duration-TRAVEL))
-    this.onEarth = this.armed && this.time<1.7 && surfaceHit(this.target,u,this.point)
+    const satellite = this.satellitePoint(satellites,rig.camera,shooting,held,dt)
+    this.onSatellite = Boolean(satellite)
+    this.onEarth = this.armed && !satellite && this.time<1.7 && surfaceHit(this.target,u,this.point)
     const point = this.onEarth ? this.point : null
     const h=1+u.heightKm.value/6371
     const incidence=point ? MathUtils.clamp((point.y*h-1)/Math.sqrt(1+h*h-2*h*point.y),0,1) : 0
-    const critical=this.damage.update(dt,point,u.earthBasis.value,exposure,incidence,this.seed)
+    const critical=this.damage.update(dt,point,u.earthBasis.value,satellite ? 0 : exposure,incidence,this.seed)
     if (!this.active && critical) this.split()
 
     if (this.armed) {
       const power = held ? 1 : MathUtils.smoothstep(this.pulse,0,.08)
-      this.beam.update(vehicle,rig.camera,this.target,this.duration,this.onEarth,this.seed,rig.reduced,power,
-        point,u.skyBasis.value,u.extent.value)
+      this.beam.update(vehicle,rig.camera,this.target,this.duration,this.onEarth || this.onSatellite,
+        this.seed,rig.reduced,power,point,u.skyBasis.value,u.extent.value,satellite,this.contact)
     } else this.beam.hide()
 
     if (!this.active) return

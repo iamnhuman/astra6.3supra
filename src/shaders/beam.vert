@@ -2,6 +2,7 @@ uniform vec3 emitters[2];
 uniform vec2 aim;
 uniform vec4 viewport;
 uniform float focusDepth, elapsed, impact, charge, phase, motion;
+uniform float localHit;
 uniform vec3 surface;
 uniform float arrival, period, contactTime, launchGlow;
 
@@ -38,9 +39,12 @@ void main() {
     distances = vec2(0.);
 
     if (id == 4) {
-        kind = 2;
+        kind = localHit>0. ? 5 : 2;
         power *= contact;
         center += coord*unit*48.;
+        // Keep the optical flash just clear of the struck face. The beam
+        // endpoints below retain the exact geometric contact depth.
+        invDepth *= 1.+.001*localHit;
     } else if (id >= 7) {
         // Most droplets lift off the tangent plane, while a few skim along
         // it. The next wave of hot fragments follows the next visible packet.
@@ -73,9 +77,10 @@ void main() {
         // A prism can cross the eye plane when looking around the cockpit.
         vec3 source = emitters[id%2];
         vec3 focus = vec3(target/lens,-1.)*focusDepth;
-        float cut = source.z>-.04 ? (.04+source.z)/(focusDepth+source.z) : 0.;
+        float nearClip = min(.04,.5*focusDepth);
+        float cut = source.z>-nearClip ? (nearClip+source.z)/(focusDepth+source.z) : 0.;
         vec3 start = mix(source,focus,cut);
-        float invStart = 1./max(.04,-start.z);
+        float invStart = 1./max(nearClip,-start.z);
         vec2 offset = start.xy*lens*invStart-target;
         // Clip the offscreen portion with a halo-sized guard band, keeping
         // inverse depth on the same projected line as the original prism.
@@ -85,7 +90,7 @@ void main() {
         vec2 from = target+offset*visible;
         invStart = mix(invEnd,invStart,visible);
         float base = min(unit*3.1,unit+.0065*lens.y*invStart);
-        float tip = unit+.0065*lens.y*invEnd;
+        float tip = min(unit*3.1,unit+.0065*lens.y*invEnd);
         float span = length(target-from);
         vec2 axis = (target-from)/max(span,.001);
         vec2 normal = vec2(-axis.y,axis.x);

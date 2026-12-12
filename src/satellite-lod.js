@@ -5,8 +5,42 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { satelliteUV as shape } from './satellite-model.js'
 
 const cache = []
+const silhouettes = []
 const sides = [-1,1]
 const up = new Vector3(0,1,0)
+const heights = [1.41,.91,1.94]
+const tilts = [.12,-.31,.22]
+
+// At hundreds of metres the reflectors fit on a handful of pixels. One
+// convex bus replaces the nested parts, and each wing becomes one sheet.
+export function satelliteSilhouette(variant=0) {
+  const id = variant===1 || variant===2 ? variant : 0
+  if (silhouettes[id]) return silhouettes[id]
+  const telescope = id===1
+  const radius = telescope ? .66 : .75
+  const front = telescope ? 1.3 : .91
+  const bus = new CylinderGeometry(radius,radius,front+.76,8,1,true)
+  const parts = [
+    shape(bus,telescope?'ceramic':'gold').rotateX(Math.PI/2).translate(0,0,(front-.76)/2),
+    shape(new CircleGeometry(radius,8),'alloy').rotateY(Math.PI).translate(0,0,-.76),
+  ]
+  if (telescope) {
+    parts.push(shape(new RingGeometry(.4,radius,8),'ceramic').translate(0,0,front),
+      shape(new CircleGeometry(.4,8),'lens').translate(0,0,front))
+  } else parts.push(shape(new CircleGeometry(radius,8),'ceramic').translate(0,0,front))
+  for (const s of sides) {
+    const wing = shape(new BoxGeometry(2.511,heights[id],.086),'solar')
+    const {uv,normal} = wing.attributes
+    // The atlas gutter (x=384..415) stores flat photovoltaic blue. Never
+    // sample a subpixel grid or a distant mip containing adjacent metals.
+    for (let i=0;i<uv.count;i++) {
+      if (Math.abs(normal.getZ(i))>.99) uv.setXY(i,396/512,.5)
+    }
+    parts.push(wing.rotateX(tilts[id]).translate(s*2.23,0,0),
+      shape(new BoxGeometry(.9745-radius,.23,.19),'alloy').translate(s*(.9745+radius)/2,0,0))
+  }
+  return silhouettes[id] = assembly(parts)
+}
 
 // Keep the silhouettes and the panel UV layout of the breakaway models.
 // Weld the visual assembly into one draw per variant for the entire field.
@@ -86,10 +120,14 @@ function build(id) {
     const count = telescope ? 3 : 2
     const width = 2.54/count
     for (let i=0;i<count;i++) {
-      const panel = box('solar',width-.029,[1.41,.91,1.94][id],.058)
-      parts.push(panel.rotateX([.12,-.31,.22][id]).translate(s*(.96+width*(i+.5)),0,0))
+      const panel = box('solar',width-.029,heights[id],.058)
+      parts.push(panel.rotateX(tilts[id]).translate(s*(.96+width*(i+.5)),0,0))
     }
   }
+  return assembly(parts)
+}
+
+function assembly(parts) {
   const geometry = mergeGeometries(parts)
   geometry.computeBoundingBox()
   geometry.computeBoundingSphere()

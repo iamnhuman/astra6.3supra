@@ -193,8 +193,8 @@ export class Interface {
       battle.armed = !battle.armed
       if (battle.armed && !this.hidden) {
         this.message(matchMedia('(pointer:coarse)').matches
-          ? 'Для раскола удерживайте палец на цели'
-          : 'Для раскола удерживайте ЛКМ на цели · ПКМ для обзора')
+          ? 'Коснитесь спутника или Земли'
+          : 'Клик по спутнику · Удерживайте ЛКМ на Земле')
       }
       this.updateBattle()
       redraw()
@@ -205,14 +205,14 @@ export class Interface {
     }
     let previousState = ''
     this.updateBattle = ()=>{
-      const {armed,active,time,onEarth,target,firing} = battle
-      const load = active ? 0 : Math.ceil(battle.damage.focus*100)
+      const {armed,active,time,onEarth,onSatellite,target,firing} = battle
+      const load = active || onSatellite ? 0 : Math.ceil(battle.damage.focus*100)
       if (armed) {
         reticle.style.left = (target.x+1)*50 + '%'
         reticle.style.top = (1-target.y)*50 + '%'
         stress.setAttribute('stroke-dasharray',load+' 100')
       }
-      const label = active ? (time<1.7?'Разлом':time<5.6?'Обломки':'Восстановление')
+      const label = onSatellite ? 'Спутник' : active ? (time<1.7?'Разлом':time<5.6?'Обломки':'Восстановление')
         : onEarth ? (load?'Повреждение '+load+'%':'Земля') : 'Космос'
       const state = [label,armed,firing,flight.entering,flight.diving,this.hidden].join()
       if (state === previousState) return
@@ -221,7 +221,7 @@ export class Interface {
       mode.setAttribute('aria-pressed',String(armed))
       weapon.hidden = reticle.hidden = !armed
       surface.classList.toggle('aiming',armed && !this.hidden)
-      reticle.classList.toggle('locked',onEarth)
+      reticle.classList.toggle('locked',onEarth || onSatellite)
       reticle.classList.toggle('firing',firing)
       trigger.classList.toggle('firing',firing)
       phase.textContent = label

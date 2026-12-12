@@ -93,6 +93,13 @@ void main() {
             rgb += vec3(.39,.66,1.)*flare*(.34+.45*launchGlow);
         } else if (kind == 2) {
             rgb = strike(r);
+        } else if (kind == 5) {
+            // A short electric arc and the incandescent point on the panel.
+            // The physical breakup and the travelling shards are separate.
+            float flash = motion*exp(-12.*contactTime);
+            float streak = gaussian(coord.y*58.)*gaussian(coord.x*2.3);
+            rgb = light*6.*gaussian(r*13.)+plasma*(.5+flash)*gaussian(r*5.);
+            rgb += vec3(1.,.51,.15)*flash*(1.8*gaussian(r*3.)+2.*streak);
         } else {
             float y = coord.y*(coord.y>0. ? 5.1 : 2.24);
             rgb = light*2.91*gaussian(r*5.)+plasma*.85*gaussian(coord.x*3.)*gaussian(y);

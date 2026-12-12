@@ -159,7 +159,9 @@ async function run() {
     }
     optics.entry(flight,dt)
     space.update(flight,rig,aspect,dt)
-    battle.update(dt,vehicle,rig,ui.input.held('KeyL'))
+    const destroyed = satellites.shotCount
+    battle.update(dt,vehicle,rig,ui.input.held('KeyL'),satellites)
+    if (satellites.shotCount!==destroyed && !ui.hidden) ui.message('Спутник разрушен · '+satellites.shotCount)
     ui.updateBattle()
     vehicle.update(dt,flight,cam,controls,rig)
     entry.update(flight,rig.reduced)

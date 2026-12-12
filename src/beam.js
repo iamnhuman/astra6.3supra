@@ -33,6 +33,7 @@ export class Beam {
   constructor(scene,small=false) {
     this.mounts = new Emitters(scene)
     this.focus = new Vector3()
+    this.projected = new Vector3()
     const sheet = new PlaneGeometry(2,2)
     const geometry = new InstancedBufferGeometry().copy(sheet)
     sheet.dispose()
@@ -41,6 +42,7 @@ export class Beam {
     this.uniforms = {
       emitters:{value:[new Vector3(),new Vector3()]}, aim:{value:new Vector2()},
       viewport:{value:new Vector4(0,0,1,1)}, focusDepth:{value:DEPTH},
+      localHit:{value:0},
       elapsed:{value:0}, impact:{value:0}, charge:{value:0}, phase:{value:0}, motion:{value:1},
       surface:{value:new Vector3(1,0,1)}, contactTime:{value:0},
       arrival:{value:TRAVEL}, period:{value:PERIOD}, launchGlow:{value:0},
@@ -68,7 +70,7 @@ export class Beam {
     for (const light of this.lights) light.intensity = 0
   }
 
-  update(vehicle,camera,target,age,impact,seed,reduced,power=1,point,skyBasis,extent) {
+  update(vehicle,camera,target,age,impact,seed,reduced,power=1,point,skyBasis,extent,satellite=null,contact=null) {
     const u = this.uniforms
     const strength = smoothstep(age,0,.033)*MathUtils.clamp(power,0,1)
     const beat = age%PERIOD
@@ -76,23 +78,41 @@ export class Beam {
     // Arm a fresh spray on contact, including when sweeping out of space
     // during a sustained shot. All timing comes from the simulation clock.
     if (seed!==this.seed || age<=0 || age<u.elapsed.value) this.contactStart = TRAVEL
-    else if (!u.impact.value && impact) this.contactStart = Math.max(TRAVEL,u.elapsed.value)
+    else if (impact && (!u.impact.value || contact!==this.contact)) this.contactStart = Math.max(TRAVEL,u.elapsed.value)
+    this.contact = contact
     this.seed = seed
     u.contactTime.value = impact ? Math.max(0,age-this.contactStart) : 0
     u.launchGlow.value = glow
     // Place the convergence point on the very same screen ray as beam.vert.
     const lens = camera.projectionMatrix.elements
     const x = target.x/lens[0], y = target.y/lens[5]
-    this.focus.set(DEPTH*x,DEPTH*y,-DEPTH).applyMatrix4(camera.matrixWorld)
+    u.localHit.value = satellite ? 1 : 0
+    let visible = true
+    if (satellite) {
+      // Both 3D prisms and the screen-space ribbons must end on the
+      // actual struck panel. The Earth lens is unrelated to this camera.
+      this.focus.copy(satellite)
+      const view = this.projected.copy(satellite).applyMatrix4(camera.matrixWorldInverse)
+      u.focusDepth.value = Math.max(camera.near,-view.z)
+      visible = view.z<=-camera.near && view.z>=-camera.far
+      if (visible) {
+        view.applyMatrix4(camera.projectionMatrix)
+        visible = Math.abs(view.x)<=1.001 && Math.abs(view.y)<=1.001
+      }
+      u.aim.value.copy(visible ? view : target)
+    } else {
+      this.focus.set(DEPTH*x,DEPTH*y,-DEPTH).applyMatrix4(camera.matrixWorld)
+      u.focusDepth.value = DEPTH
+      u.aim.value.copy(target)
+    }
     // The planet and the car use different lenses, especially at full zoom.
     surfaceEllipse(u.surface.value,point,skyBasis,extent ? target.x*extent.x : x,extent ? target.y*extent.y : y)
     this.mounts.group.visible = true
     this.mounts.update(vehicle,this.focus,strength*(1+.23*glow))
-    this.mesh.visible = age > 0
+    this.mesh.visible = age > 0 && visible
     u.elapsed.value = age
     u.impact.value = impact ? 1 : 0
     u.charge.value = strength
-    u.aim.value.copy(target)
     u.phase.value = (seed % 65521) * .001
     u.motion.value = reduced ? 0 : 1
     this.mesh.geometry.instanceCount = reduced || !impact || !u.contactTime.value ? FIXED : this.count

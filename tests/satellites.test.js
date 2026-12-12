@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Group, Matrix4, PerspectiveCamera, Quaternion, Scene, Vector3 } from 'three'
+import { Group, Matrix4, PerspectiveCamera, Quaternion, Scene, Vector2, Vector3 } from 'three'
 import { Flight } from '../src/flight.js'
 import { Rig } from '../src/camera.js'
 import { Satellites } from '../src/satellites.js'
@@ -30,7 +30,7 @@ function setup(view=0,aspect=16/9,reduced=false) {
 // Read the transforms submitted for drawing, not just the station database.
 function instances(field) {
   const matrices=[]
-  for (const {close,far} of field.types) for (const batch of [close,far]) {
+  for (const batch of field.batches) {
     if (!batch.visible) continue
     for (let i=0;i<batch.count;i++) {
       const m=new Matrix4()
@@ -43,7 +43,7 @@ function instances(field) {
 
 test('the initial orbit and chase views contain a dense instanced field in both orientations',()=>{
   for (const view of [0,1]) for (const aspect of [16/9,1,390/844]) {
-    const {field,camera,scene,step,flight} = setup(view,aspect)
+    const {field,camera,step,flight} = setup(view,aspect)
     const visible=instances(field).filter(m=>{
       const p=new Vector3().setFromMatrixPosition(m)
       if (p.distanceTo(camera.position)>165) return false
@@ -51,13 +51,92 @@ test('the initial orbit and chase views contain a dense instanced field in both 
       return Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))<1
     })
     assert.ok(visible.length>=(aspect>1?20:aspect===1?10:6))
-    assert.equal(scene.children.filter(o=>o.isInstancedMesh).length,6)
+    assert.equal(field.batches.length,9)
+    assert.ok(field.visible.some(s=>s.anchor.distanceTo(camera.position)>390))
     let event
     for (let i=0;i<120&&!event;i++) event=step(1/30)
     assert.equal(event.count,1)
     assert.ok(event.speed>=7)
     assert.ok(flight.time>3.5 && flight.time<3.9)
     assert.ok(field.removed.has('relay'))
+  }
+})
+
+function projections({system,field,camera}) {
+  system.scene.updateMatrixWorld(true)
+  const result=new Map()
+  const matrix=new Matrix4()
+  for(const s of field.visible) {
+    s.batch.getMatrixAt(s.instanceIndex,matrix)
+    const p=new Vector3().setFromMatrixPosition(matrix).applyMatrix4(s.batch.matrixWorld).project(camera)
+    if (Math.max(Math.abs(p.x),Math.abs(p.y))<.93) result.set(s.id,p)
+  }
+  return result
+}
+
+test('the overview moves the Supra across a fixed constellation under thrust, pitch and turns',()=>{
+  for(const aspect of [16/9,390/844]) {
+    const sim=setup(0,aspect)
+    const {system,rig,step,camera,car}=sim
+    rig.toggleGlobe()
+    for(let i=0;i<60;i++) step(1/30)
+    assert.equal(rig.mapLock,1)
+    const before=projections(sim), start=car.position.clone().project(camera)
+    assert.ok(before.size>8)
+    for(const controls of [{throttle:1,boost:true},{turn:1},{pitch:1},{throttle:-1}]) {
+      for(let i=0;i<36;i++) step(1/30,controls)
+      const after=projections(sim)
+      for(const [id,p] of before) {
+        if(system.field.removed.has(id)) continue
+        assert.ok(after.has(id))
+        assert.ok(after.get(id).distanceTo(p)<1e-6)
+      }
+    }
+    assert.ok(car.position.clone().project(camera).distanceTo(start)>.1)
+    rig.toggleGlobe()
+    for(let i=0;i<60;i++) step(1/30)
+    assert.equal(system.locked,false)
+    assert.ok(projections(sim).size>5)
+  }
+})
+
+test('near and distant laser contacts use the rendered triangles from chase and overview',()=>{
+  for(const overview of [false,true]) {
+    const sim=setup(1)
+    const {system,rig,camera,field,step}=sim
+    if(overview) {
+      rig.toggleGlobe()
+      for(let i=0;i<60;i++) step(1/30,{turn:1})
+    }
+    for(const distant of [false,true]) {
+      let hit
+      for(const [id,p] of projections(sim)) {
+        const s=field.visible.find(site=>site.id===id)
+        const range=system.toLocal(s.anchor.clone()).distanceTo(camera.position)
+        if(distant ? range<390 : range>100) continue
+        const cursor=new Vector2(p.x,p.y)
+        const contact=system.pick(cursor,camera)
+        if(contact?.site!==s) continue
+        const projected=contact.point.clone().project(camera)
+        assert.ok(cursor.distanceTo(projected)<1e-6)
+        hit=contact
+        break
+      }
+      assert.ok(hit)
+      const anchor=system.toWorld(hit.point.clone())
+      assert.ok(anchor.distanceTo(hit.site.anchor)<4)
+      assert.ok(system.strike(hit))
+      assert.equal(system.strike(hit),false)
+      assert.ok(field.removed.has(hit.site.id))
+      assert.ok(!field.visible.includes(hit.site))
+      assert.ok(system.sparks.flash.visible)
+      step(1/30)
+      assert.ok(system.wrecks.some(w=>w.group.visible && w.age>0))
+    }
+    assert.equal(system.shotCount,2)
+    assert.equal(system.count,0)
+    system.reset()
+    assert.equal(system.shotCount,0)
   }
 })
 
