@@ -1,9 +1,11 @@
 import {
-  DoubleSide, IcosahedronGeometry, InstancedBufferGeometry, MathUtils, Matrix3, Matrix4,
-  Mesh, Quaternion, Scene, ShaderMaterial, Vector2, Vector3,
+  AdditiveBlending, DoubleSide, IcosahedronGeometry, InstancedBufferAttribute,
+  InstancedBufferGeometry, MathUtils, Matrix3, Matrix4, Mesh, PlaneGeometry,
+  Quaternion, Scene, ShaderMaterial, Vector2, Vector3,
 } from 'three'
 import { Beam } from './beam.js'
-import { Fracture } from './fracture.js'
+import { TRAVEL } from './beam-timing.js'
+import { Fracture, ROCK_END } from './fracture.js'
 import crustVertex from './shaders/fracture.vert?raw'
 import crustFragment from './shaders/orbit.frag?raw'
 import chipVertex from './shaders/ejecta.vert?raw'
@@ -13,7 +15,6 @@ const UP = new Vector3(0,1,0)
 const frame = new Matrix4()
 const rotation = new Quaternion()
 const END = 7.2
-const TRAVEL = .085
 const PULSE = .43
 
 // Use the same lens, local tangent frame, and Earth radius as orbit.frag.
@@ -46,7 +47,7 @@ export class Battle {
     this.pulse = this.duration = 0
     this.backdrop = new Scene()
     this.chunks = null
-    const uniforms = {...space.uniforms, impactBasis:{value:new Matrix3()}}
+    const uniforms = {...space.uniforms, impactBasis:space.uniforms.impactBasis ?? {value:new Matrix3()}}
     const background = new Mesh(space.dome.geometry,space.mat)
     background.frustumCulled = false
     background.renderOrder = -1000
@@ -58,21 +59,30 @@ export class Battle {
     const pebble = new IcosahedronGeometry(1)
     const geometry = new InstancedBufferGeometry().copy(pebble)
     pebble.dispose()
-    geometry.instanceCount = small ? 450 : 1350
+    const strip = new PlaneGeometry(2,1,1,small ? 1 : 3)
+    const trails = new InstancedBufferGeometry().copy(strip)
+    strip.dispose()
+    geometry.instanceCount = trails.instanceCount = small ? 450 : 1350
+    for (const name of ['launch','impulse']) {
+      const data = new InstancedBufferAttribute(new Float32Array(4*geometry.instanceCount),4)
+      geometry.setAttribute(name,data)
+      trails.setAttribute(name,data)
+    }
     this.debris = new Mesh(geometry,new ShaderMaterial({
       uniforms,vertexShader:chipVertex,fragmentShader:chipFragment,
     }))
-    this.debris.frustumCulled = false
-    this.backdrop.add(this.debris)
+    this.trails = new Mesh(trails,new ShaderMaterial({
+      uniforms,vertexShader:chipVertex,fragmentShader:chipFragment,defines:{TRAIL:1},
+      transparent:true,depthWrite:false,side:DoubleSide,forceSinglePass:true,blending:AdditiveBlending,
+    }))
+    this.debris.frustumCulled = this.trails.frustumCulled = false
+    this.debris.visible = this.trails.visible = false
+    this.backdrop.add(this.debris,this.trails)
   }
 
   get active() { return this.time >= 0 }
   get background() { return this.active ? this.backdrop : null }
   get firing() { return this.duration > 0 }
-  get soundTime() {
-    if (this.active) return 1.2 + this.time
-    return this.firing ? .85 + Math.min(this.duration,.33) : -1
-  }
 
   aim(x,y) {
     this.target.set(MathUtils.clamp(x,-1,1),MathUtils.clamp(y,-1,1))
@@ -96,6 +106,7 @@ export class Battle {
     rotation.setFromRotationMatrix(frame.setFromMatrix3(u.earthBasis.value))
     this.strike.premultiply(rotation)
     this.chunks = new Fracture(this.seed,this.material,this.small)
+    this.ejectaReady = false
     for (const piece of this.chunks.root.children) piece.frustumCulled = false
     this.backdrop.add(this.chunks.root)
     this.time = 0
@@ -109,6 +120,7 @@ export class Battle {
       this.chunks = null
     }
     this.time = -1
+    this.debris.visible = this.trails.visible = false
     this.space.dome.visible = true
     this.space.uniforms.splitTime.value = -1
   }
@@ -148,7 +160,8 @@ export class Battle {
 
     if (this.armed) {
       const power = held ? 1 : MathUtils.smoothstep(this.pulse,0,.08)
-      this.beam.update(vehicle,rig.camera,this.target,this.duration,this.onEarth,this.seed,rig.reduced,power)
+      this.beam.update(vehicle,rig.camera,this.target,this.duration,this.onEarth,this.seed,rig.reduced,power,
+        point,u.skyBasis.value,u.extent.value)
     } else this.beam.hide()
 
     if (!this.active) return
@@ -156,13 +169,19 @@ export class Battle {
     space.dome.visible = false
     u.splitTime.value = t
     u.splitSeed.value = (this.seed%65521)*.01
+    if (u.splitMotion) u.splitMotion.value = rig.reduced ? .25 : 1
     const root = this.chunks.root
     rotation.setFromRotationMatrix(frame.setFromMatrix3(u.earthBasis.value))
     root.quaternion.copy(rotation).invert().multiply(this.strike)
     this.material.uniforms.impactBasis.value.setFromMatrix4(frame.makeRotationFromQuaternion(root.quaternion))
     this.chunks.update(t)
     if (t>=5.6) this.damage.clear()
-    this.debris.visible = t>1.65 && t<6.35 && !rig.reduced
+    this.debris.visible = this.trails.visible = t>.1 && t<ROCK_END && !rig.reduced
+    if (this.debris.visible && !this.ejectaReady) {
+      const {launch,impulse} = this.debris.geometry.attributes
+      this.chunks.ejecta(launch,impulse)
+      this.ejectaReady = true
+    }
     const flash = Math.exp(-Math.abs(t-1.82)*3.1)
     space.rim.color.setHex(0xff661c)
     space.rim.intensity += (rig.reduced ? 1 : 4.5)*flash

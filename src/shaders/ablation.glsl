@@ -16,21 +16,21 @@ if (entryHeat > .0001) {
     // Reflected firelight sweeps from the front wings to the rear quarters.
     float flicker = sin(flameTime*13.+p.x*3.-p.z*4.+ripple.y);
     float lit = smoothstep(.22,.85,heatHere)*(.69+.24*flicker+.07*streak);
-    float bounce = (.08+.24*grazing)*lit*(1.-panelLoss);
+    float bounce = (.08+.24*grazing)*lit;
     outgoingLight += vec3(1.,.225,.041)*bounce;
 
-    // Leave the wheels and panels intact until the chassis has burnt away.
-    // The loose parts then burn through at different rates in the last wake.
-    float loss = hullPoint.w < .5 ? entryLoss : panelLoss;
-    if (loss > 0.) {
-        vec3 grain = fract(floor(p*4.4+.32*ripple)*vec3(.1031,.1030,.0973));
-        grain += dot(grain,grain.yzx+33.33);
-        float patchiness = fract((grain.x+grain.y)*grain.z);
-        float front = .49+.137*p.z+.18*(patchiness-.5)+.041*soot;
-        if (hullPoint.w > .5) front = .54+.08*p.z+.41*soot+.29*(patchiness-.5);
-        float edge = clamp(front,.08,.96)-loss;
-        if (edge < 0.) discard;
-        float ember = (1.-smoothstep(.0,.035,edge))*smoothstep(.0,.11,loss);
-        outgoingLight += vec3(1.1,.158,.017)*ember*ember;
+    // Time until this point boils away. A continuous 3D field eats pits into
+    // the edge, fixed in metal coordinates even when a fragment spins.
+    float remaining = hullPoint.w-entryTime;
+    if (remaining < .45) {
+        vec3 pits = textureLod(entryFlow,p*.93+.038*ripple,0.).rga-.5;
+        float edge = remaining + dot(pits,vec3(.105,.048,.055)) + .014*soot;
+        if (edge<=0.) discard;
+        float red = 1.-smoothstep(.035,.315,edge);
+        float liquid = 1.-smoothstep(.0,.138,edge);
+        float white = 1.-smoothstep(.0,.055,edge);
+        vec3 glow = vec3(.84,.052,.003)*red*red + vec3(3.15,.68,.035)*liquid;
+        glow += vec3(2.1,2.46,1.13)*white;
+        outgoingLight += glow*(.92+.08*flicker);
     }
 }

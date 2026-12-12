@@ -1,36 +1,64 @@
+attribute vec4 launch, impulse;
 uniform mat3 skyBasis, impactBasis;
 uniform vec2 extent;
 uniform float heightKm, splitTime, splitSeed;
-varying vec3 vLight;
+varying float vHeat;
+#ifdef TRAIL
+varying vec2 vTrail;
+#else
+varying vec3 vLocal, vPoint;
+#endif
 
-float random(float p) {
-    vec3 q = fract((p+splitSeed)*vec3(.1031,.1030,.0973));
-    q += dot(q,q.yxz+33.33);
-    return fract((q.x+q.y)*q.z);
+vec3 eyeSpace(vec3 p) {
+    return (impactBasis*p-vec3(0.,1.+heightKm/6371.,0.))*skyBasis;
 }
 
 void main() {
-    float id = float(gl_InstanceID);
-    float a = random(id)*6.283185;
-    float b = random(id+15.)*2.-1.;
-    vec3 dir = vec3(cos(a)*sqrt(1.-b*b),b,sin(a)*sqrt(1.-b*b));
-    float start = 1.66+.79*random(id+311.);
-    float age = max(0.,splitTime-start);
-    float r = random(id+490.);
-    float size = (.0015+.025*r*r*r*r)*(1.-smoothstep(4.8,6.35,splitTime))*smoothstep(0.,.16,age);
-    float speed = (.14+1.36*random(id+98.))*(1.22-.65*r);
-    float heat = random(id+19.);
-    vec3 p = dir*(.91+speed*age);
-    p.y *= .38;
-    p.xz += vec2(-dir.z,dir.x)*sin(age*.72)*.39;
-    float spin = age*(2.+7.*heat);
-    vec3 chip = position*vec3(.7,1.4,.86);
-    chip.xy = mat2(cos(spin),sin(spin),-sin(spin),cos(spin))*chip.xy;
-    p = impactBasis*(p+chip*size)*(1.+smoothstep(4.6,6.35,splitTime)*.5);
-    vec3 eye = (p-vec3(0.,1.+heightKm/6371.,0.))*skyBasis;
+    float age = splitTime-launch.w;
+    // The launch positions already carry the rotation of the plate at birth.
+    // Each stone and its hot wake share exactly the same ballistic path.
+    float id = float(gl_InstanceID)+.37*splitSeed;
+    vec3 seed = fract((id+.5)*vec3(.75487767,.5698403,.438117));
+    float mass = sqrt(min(1.,impulse.w*40.));
+    float life = .58+1.29*seed.x+1.54*mass;
+    float end = (1.-smoothstep(.67*life,life,age))*(1.-smoothstep(5.68,6.35,splitTime));
+    if (age<=0. || end<=0.) {
+        gl_Position = vec4(2.,2.,2.,1.);
+        return;
+    }
+    float appear = smoothstep(0.,.026+.052*mass,age);
+    float heat = (.72+.5*seed.y)*exp(-age*(2.21-1.4*mass));
+    vHeat = heat*end*appear;
+    vec3 gravity = -.029*normalize(launch.xyz);
+    vec3 head = launch.xyz + (impulse.xyz+gravity*age)*age;
+    vec3 eye = eyeSpace(head);
+    // Bound the angular size at close passage. A large fragment passing
+    // behind the virtual lens must never turn into a screen-filling streak.
+    float radius = min(impulse.w,.027*max(0.,-eye.z));
+#ifdef TRAIL
+    float lag = min(age,.035+.132*seed.z)*uv.y;
+    vec3 velocity = impulse.xyz+2.*age*gravity;
+    vec3 tangent = (impactBasis*velocity)*skyBasis;
+    vec2 projected = tangent.xy*(-eye.z)+tangent.z*eye.xy;
+    vec2 across = normalize(vec2(-projected.y,projected.x)+vec2(.000001,0.));
+    float width = max(radius*1.62,-eye.z*.00135);
+    float side = position.x*width*(1.-.72*uv.y);
+    float drift = sin(uv.y*7.+seed.y*15.-3.*age)*width*.29*uv.y;
+    eye = eyeSpace(head-lag*(velocity-gravity*lag));
+    eye.xy += across*(side+drift);
+    vHeat *= smoothstep(.008,.035,-eye.z);
+    vTrail = vec2(position.x,uv.y);
+#else
+    float spin = age*(2.3+6.6*seed.y)*(1.4-.78*mass);
+    vec3 axis = normalize(seed-.5);
+    // Warp the shared icosahedron consistently on both sides of each edge.
+    vec3 p = position*mix(vec3(.59,.83,.54),vec3(1.,1.49,.96),seed);
+    p *= 1.+.19*sin(dot(p,vec3(6.1,11.4,8.5))+seed.z*17.);
+    vLocal = p;
+    p = p*cos(spin)+cross(axis,p)*sin(spin)+axis*dot(axis,p)*(1.-cos(spin));
+    vPoint = impactBasis*(head+radius*end*appear*p);
+    eye = (vPoint-vec3(0.,1.+heightKm/6371.,0.))*skyBasis;
+#endif
     float w = -eye.z;
     gl_Position = vec4(eye.xy/extent,1.00005*w-.002,w);
-    float side = .62+.38*dot(normal,vec3(.48,.8,-.36));
-    vLight = vec3(.16,.078,.06)*side +
-        vec3(1.,.22,.028)*(1.+8.*heat)*side*exp(-age*(1.7-heat))*(1.1-.76*r);
 }

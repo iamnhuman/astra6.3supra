@@ -1,14 +1,26 @@
 import {
-  DoubleSide, DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry,
+  DoubleSide, DynamicDrawUsage, Group, InstancedBufferAttribute, InstancedBufferGeometry,
   MathUtils, Mesh, PlaneGeometry, ShaderMaterial, Vector3,
 } from 'three'
 import { flowVolume } from './cloud-volume.js'
 import { BURNOUT } from './flight.js'
+import { CHASSIS_END, REDUCED_MOTION, panelPose } from './panel-motion.js'
 import vertexShader from './shaders/fire.vert?raw'
 import fragmentShader from './shaders/fire.frag?raw'
 
 const {smoothstep} = MathUtils
 const anchor = new Vector3()
+const previous = new Vector3(), pose = new Group()
+
+function sourceAt(out,site,time,transform,fixture) {
+  const {part,start}=site
+  out.copy(start)
+  if (part) {
+    if (part.lastHot) out.lerp(part.lastHot,smoothstep(time,part.burnEnd-.92,part.burnEnd-.06))
+    out.applyQuaternion(transform.quaternion).add(transform.position)
+  }
+  return out.applyMatrix4(fixture.matrix)
+}
 
 // Burn sites in the fixture's original coordinates. Attach the source of each
 // wake to the actual panel, so it leaves the chassis at the very same instant.
@@ -17,7 +29,7 @@ function sites(parts) {
   const add = (part,x,y,z,radius,length,ignition) => {
     const local = new Vector3(x,y,z)
     if (part) local.sub(part.start)
-    points.push({part,local,radius,length,ignition})
+    points.push({part,start:local,radius,length,ignition})
   }
   const {hood_,bumper_F_,fender_R_,fender_L_,wing_,bumper_R_} = Object.fromEntries(parts.map(p=>[p.name,p]))
   for (const side of [-1,1]) {
@@ -50,12 +62,14 @@ export class ReentryFire {
     geometry.instanceCount=count
     this.source=new InstancedBufferAttribute(new Float32Array(count*4),4).setUsage(DynamicDrawUsage)
     geometry.setAttribute('originHeat',this.source)
-    const form = this.sites.flatMap(({radius,length},i)=>[radius,length,((i+1)*.618034)%1])
-    geometry.setAttribute('form',new InstancedBufferAttribute(new Float32Array(form),3))
+    this.trail=new InstancedBufferAttribute(new Float32Array(count*3),3).setUsage(DynamicDrawUsage)
+    geometry.setAttribute('pastOrigin',this.trail)
+    const form = this.sites.flatMap(({radius,length,part},i)=>[radius,length,((i+1)*.618034)%1,part?.burnEnd ?? CHASSIS_END])
+    geometry.setAttribute('form',new InstancedBufferAttribute(new Float32Array(form),4))
     const material = new ShaderMaterial({
       vertexShader,fragmentShader,transparent:true,depthWrite:false,
       side:DoubleSide,forceSinglePass:true,premultipliedAlpha:true,
-      uniforms:{flow:{value:flowVolume()},time:{value:0}},
+      uniforms:{flow:{value:flowVolume()},time:{value:0},elapsed:{value:0}},
     })
     this.mesh=new Mesh(geometry,material)
     this.mesh.frustumCulled=false
@@ -66,18 +80,20 @@ export class ReentryFire {
 
   update(flight,reduced) {
     const t=flight.burnTime
-    this.mesh.visible=flight.entering && t>1 && t<BURNOUT
-    if (!this.mesh.visible) return
+    this.mesh.visible=flight.entering && t>1 && t<BURNOUT+.32
+    this.mesh.material.uniforms.elapsed.value=t
     this.mesh.material.uniforms.time.value=t*(reduced ? .34 : 1)
+    if (!this.mesh.visible) return
     this.fixture.updateMatrix()
-    this.sites.forEach(({part,local,ignition},i)=>{
-      anchor.copy(local)
-      if (part) anchor.applyQuaternion(part.group.quaternion).add(part.group.position)
-      anchor.applyMatrix4(this.fixture.matrix)
-      const off=part ? Math.min(BURNOUT,part.release+2.31) : 5.75
-      const heat=smoothstep(t,ignition,ignition+.72)*(1-smoothstep(t,off-.87,off))
+    this.sites.forEach((site,i)=>{
+      const {part,ignition}=site
+      sourceAt(anchor,site,t,part?.group,this.fixture)
+      if (part) panelPose(part,t-.32,reduced ? REDUCED_MOTION : 1,pose)
+      sourceAt(previous,site,t-.32,pose,this.fixture)
+      this.trail.setXYZ(i,previous.x,previous.y,previous.z)
+      const heat=smoothstep(t,ignition,ignition+.72)
       this.source.setXYZW(i,anchor.x,anchor.y,anchor.z,heat)
     })
-    this.source.needsUpdate=true
+    this.source.needsUpdate=this.trail.needsUpdate=true
   }
 }

@@ -1,5 +1,8 @@
 attribute vec4 seed;
-uniform float elapsed, heat, breakup, motion;
+uniform float elapsed, heat, breakup;
+#ifndef TRAIL
+uniform float motion;
+#endif
 varying vec3 vEmission;
 varying vec2 vCorner;
 
@@ -13,12 +16,14 @@ void main() {
     // Sample the shard a short time ago. Fine droplets lose speed to the
     // airstream sooner, leaving an accelerating tail along its curved track.
     float age = elapsed-launch.w;
-    t = fract(phase*(2.1+seed.z*1.6)+seed.x);
-    float lag = t*(.22+.24*seed.w);
+    float span = .16+.21*seed.w;
+    t = fract(age/span+seed.x);
+    float lag = t*span;
     float birth = age-lag;
-    velocity = vec3(dir*(.13+.63*seed.z),3.4+4.7*seed.w);
+    velocity = impulse.xyz*.68 + vec3(dir*(.13+.63*seed.z),3.4+4.7*seed.w);
     p = trajectory(max(0.,birth)*motion) + velocity*lag*motion;
-    power = smoothstep(0.,.06,birth)*(1.-smoothstep(.44,1.,birth/impulse.w));
+    power = smoothstep(0.,.04,birth)*(1.-smoothstep(.41,1.,birth/impulse.w));
+    power *= 1.-smoothstep(6.7,6.94,elapsed);
 #else
     // Ramp up from the bow shock, then thin out as the vehicle separates.
     t = fract(phase*(1.15+seed.z*1.38)+seed.x);

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as modules from 'node:module'
 import test from 'node:test'
-import { Box3, PerspectiveCamera, Scene, Texture, Vector3 } from 'three'
+import { Box3, MathUtils, PerspectiveCamera, Scene, Texture, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { BREAKUP_START, Flight } from '../src/flight.js'
+import { Rig } from '../src/camera.js'
+import { BREAKUP_START, BURNOUT, ENTRY_DURATION, Flight } from '../src/flight.js'
 import { firstAvailable } from '../src/models.js'
 
 // Give Node the same shader strings as Vite. The geometry and materials are real,
@@ -56,8 +57,8 @@ for (const [id, file] of models) {
     assert.equal(wheels.length,4)
     assert.equal(entry.parts.filter(p=>p.name.startsWith('door_')).length,2)
     assert.ok(entry.parts.every(part => part.group.children.length > 0))
-    const detached = new Set()
-    for(const part of entry.parts) part.group.traverse(node=>detached.add(node))
+    const detached = new Map()
+    for(const part of entry.parts) part.group.traverse(node=>detached.set(node,part))
     function checkPose() {
       car.body.updateMatrixWorld(true)
       car.body.traverse(node => assert.ok(node.matrixWorld.elements.every(Number.isFinite), node.name))
@@ -70,12 +71,14 @@ for (const [id, file] of models) {
       if (!mesh.material?.isMeshStandardMaterial) return
       const {position,restPoint} = mesh.geometry.attributes
       assert.equal(restPoint.count,position.count)
-      const panel = detached.has(mesh)
+      const panel = detached.get(mesh)
       for (const i of [0,Math.floor(position.count/2),position.count-1]) {
         sample.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld)
         decoded.fromBufferAttribute(restPoint,i).multiplyScalar(3)
         assert.ok(decoded.distanceTo(sample)<.0002,mesh.name)
-        assert.equal(restPoint.getW(i),Number(panel))
+        const burn=restPoint.getW(i)*8
+        assert.ok(burn>(panel?.release ?? 4.9),mesh.name)
+        assert.ok(burn<=(panel?.burnEnd ?? 6.2)-.119,mesh.name)
       }
     })
     if (id==='a80') {
@@ -129,10 +132,11 @@ for (const [id, file] of models) {
         const {mesh,source,sites} = entry.fire
         assert.ok(mesh.visible && source.array.every(Number.isFinite))
         let burning=0
-        for (const [i,{local,part}] of sites.entries()) {
+        for (const [i,{start,part}] of sites.entries()) {
           if (!part || flight.burnTime<=part.release) continue
           // The base must stay on the tumbling panel even during a bank.
-          const origin=part.group.localToWorld(local.clone())
+          const f=MathUtils.smoothstep(flight.burnTime,part.burnEnd-.92,part.burnEnd-.06)
+          const origin=part.group.localToWorld(start.clone().lerp(part.lastHot,f))
           const plume=mesh.localToWorld(new Vector3().fromBufferAttribute(source,i))
           assert.ok(plume.distanceTo(origin)<1e-5,part.name)
           if (source.getW(i)>0) burning++
@@ -142,25 +146,33 @@ for (const [id, file] of models) {
       }
       if (flight.burnTime>6.35 && flight.burnTime<6.56) {
         assert.ok(car.fixture.visible,'the actual panels outlive the chassis')
-        assert.ok(entry.uniforms.panelLoss.value>0 && entry.uniforms.panelLoss.value<1)
-        assert.ok(entry.fire.mesh.visible && entry.fire.sites.some((_,i)=>entry.fire.source.getW(i)>.1))
-        for(const {group,start} of entry.parts) {
-          assert.ok(group.visible && group.position.z<start.z)
+        const live=entry.parts.filter(part=>part.group.visible)
+        assert.ok(live.length>0 && live.length<entry.parts.length)
+        assert.ok(entry.fire.mesh.visible && entry.fire.sites.some(({part},i)=>
+          part?.burnEnd>flight.burnTime && entry.fire.source.getW(i)>.1))
+        for(const {group,start,burnEnd} of entry.parts) {
+          assert.equal(group.visible,flight.burnTime<burnEnd)
+          assert.ok(group.position.z<start.z)
           assert.ok(group.position.distanceTo(start)>.5)
           assert.equal(group.scale.x,1)
         }
         surviving = true
       }
-      if (flight.breakup === 1 && !car.fixture.visible) destroyed = true
+      if (flight.breakup === 1 && !car.fixture.visible) {
+        assert.ok(entry.parts.every(part=>!part.group.visible))
+        assert.ok(entry.debris.visible)
+        if(flight.burnTime<BURNOUT+.25) assert.ok(entry.fire.mesh.visible)
+        destroyed = true
+      }
       if (destroyed && !flight.entering) break
     }
     assert.ok(heating && split && surviving && destroyed && car.fixture.visible && !entry.effects.visible)
     assert.ok(!entry.debris.visible)
     assert.equal(entry.fire.mesh.visible,false)
-    assert.equal(entry.uniforms.panelLoss.value,0)
+    assert.equal(entry.uniforms.elapsed.value,0)
     assert.equal(entry.uniforms.heat.value,0)
     assert.equal(entry.uniforms.breakup.value,0)
-    assert.equal(entry.uniforms.loss.value,0)
+    assert.ok(entry.parts.every(part=>part.group.visible))
     assert.equal(flight.altitude, 420)
     assert.equal(car.color, 1)
     assert.deepEqual(painted.map(m => m.color.getHex()), finish)
@@ -184,11 +196,25 @@ test('compact reentry uses closed shards, synchronized spark trails and reversib
   assert.ok(geometry.instanceCount>0 && geometry.instanceCount===launch.count)
   assert.equal(impulse.count,launch.count)
   for (const attr of [launch,impulse]) assert.ok(attr.array.every(Number.isFinite))
-  for (const name of ['launch','impulse']) {
+  for (const name of ['launch','slowLaunch','impulse']) {
     const attr=trails.geometry.attributes[name]
     assert.deepEqual(attr.array,geometry.attributes[name].array)
     assert.equal(attr.count*attr.meshPerAttribute,trails.geometry.instanceCount)
   }
+  const slow=geometry.attributes.slowLaunch
+  let hot=0, coasting=0
+  for(let i=0;i<launch.count;i++) {
+    const start=launch.getW(i), end=start+impulse.getW(i)
+    if (start>5.7) {
+      const offset=new Vector3().fromBufferAttribute(launch,i)
+        .distanceTo(new Vector3().fromBufferAttribute(slow,i))
+      if (offset>.25) hot++
+      if (end>BURNOUT) coasting++
+    }
+    assert.ok(start<end && end<ENTRY_DURATION-.1)
+  }
+  assert.ok(hot>5,'late embers originate on the moving panels')
+  assert.ok(coasting>0,'cinders carry on when the last metal is gone')
   // Every edge of the torn sheet, including its thickness, has two faces.
   const index=geometry.index.array, edges=new Map()
   for(let i=0;i<index.length;i+=3) for(let k=0;k<3;k++) {
@@ -216,6 +242,66 @@ test('compact reentry uses closed shards, synchronized spark trails and reversib
   for(const {group,start} of entry.parts) {
     assert.ok(group.position.equals(start))
     assert.equal(group.quaternion.w,1)
+  }
+})
+
+test('smoke follows the earlier position of each flame through the final second and pauses with it', {skip}, async t=>{
+  const context = new Proxy({}, {get:()=>()=>context})
+  globalThis.document = {createElement:()=>({getContext:()=>context})}
+  t.after(()=>{ delete globalThis.document })
+  const { Vehicle } = await import('../src/vehicle.js')
+  const { Reentry } = await import('../src/reentry.js')
+  const entry = new Reentry(new Vehicle(null,'a70'),true)
+  const {fire}=entry
+  for (const reduced of [false,true]) {
+    const flight = new Flight()
+    flight.entering=true
+    flight.update(BURNOUT-.32)
+    entry.update(flight,reduced)
+    const anchors=fire.sites.map((_,i)=>new Vector3().fromBufferAttribute(fire.source,i))
+    flight.update(.32)
+    entry.update(flight,reduced)
+    assert.ok(fire.mesh.visible)
+    for (const [i,origin] of anchors.entries()) {
+      const past=new Vector3().fromBufferAttribute(fire.trail,i)
+      assert.ok(origin.distanceTo(past)<.0001)
+    }
+    const frozen=fire.trail.array.slice()
+    entry.update(flight.update(0),reduced)
+    assert.deepEqual(fire.trail.array,frozen)
+    entry.update(flight.update(.35),reduced)
+    assert.ok(!fire.mesh.visible && flight.entering)
+    entry.update(flight.reset(),reduced)
+    assert.ok(!entry.effects.visible && entry.vehicle.fixture.visible)
+  }
+})
+
+test('entry camera keeps the last burning panels in frame from portrait to ultrawide', {skip}, async t=>{
+  const context = new Proxy({}, {get:()=>()=>context})
+  globalThis.document = {createElement:()=>({getContext:()=>context})}
+  globalThis.matchMedia=()=>({matches:false})
+  t.after(()=>{delete globalThis.document; delete globalThis.matchMedia})
+  const { Vehicle } = await import('../src/vehicle.js')
+  const { Reentry } = await import('../src/reentry.js')
+  const car=new Vehicle(null,'a70')
+  const entry=new Reentry(car,true)
+  for(const aspect of [390/844,16/9,21/9]) {
+    const flight=new Flight(), camera=new PerspectiveCamera(), rig=new Rig(camera)
+    flight.entering=true
+    for(let i=0;i<132;i++) {
+      flight.update(.05)
+      car.body.quaternion.copy(flight.rotation)
+      rig.update(.05,flight,car.body,aspect)
+      entry.update(flight,false)
+      if (flight.burnTime<5.8) continue
+      car.body.updateMatrixWorld(true)
+      for (const {group,burnEnd,name} of entry.parts) {
+        if (flight.burnTime>burnEnd-.1) continue
+        const p=group.getWorldPosition(new Vector3()).project(camera)
+        assert.ok(Math.abs(p.x)<.98 && Math.abs(p.y)<.98 && Math.abs(p.z)<1,
+          name+' at '+aspect+' and '+flight.burnTime+'s '+p.toArray())
+      }
+    }
   }
 })
 

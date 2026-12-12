@@ -148,7 +148,7 @@ async function run() {
     if(motes.lines.visible) motes.update(dt,flight,cam)
     if(!ui.hidden) ui.hud.update(flight,space.bearing)
     ui.audio.update(flight,rig.cockpit)
-    ui.audio.battle(battle.soundTime,battle.seed,battle.firing && !battle.active)
+    ui.audio.battle(battle.time,battle.seed,battle.damage.focus,battle.duration)
   }
 
   step(0)

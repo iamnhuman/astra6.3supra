@@ -130,7 +130,9 @@ export class Rig {
       const d = clamp(4.65/(2*Math.tan(.275)*framing) * this.distance,4.15,64)
       const shift = d*Math.tan(fov*.5)*this.globe*Math.min(1,aspect)*(.893+.155*altitude)
       cam.position.set(-Math.cos(radial)*shift,Math.sin(radial)*shift,d).applyQuaternion(cam.quaternion)
-      offset.set(0, this.index === 1 ? .27 : -.035, .20).applyQuaternion(body.quaternion)
+      // Follow the trailing pieces as they slow down in the airstream.
+      const wake = entry ? m*MathUtils.smoothstep(flight.burnTime,4.55,6.58) : 0
+      offset.set(0,(this.index === 1 ? .27 : -.035)-wake*.48,.20+wake*1.47).applyQuaternion(body.quaternion)
       cam.position.add(offset.lerp(body.position,align))
       cam.fov = radToDeg(fov)
     }

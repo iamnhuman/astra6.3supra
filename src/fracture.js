@@ -1,8 +1,9 @@
-import { BufferAttribute, BufferGeometry, Group, MathUtils, Mesh, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, Group, MathUtils, Mesh, Object3D, Vector3 } from 'three'
 
 const TAU = Math.PI*2
 const up = new Vector3(0,1,0)
 const burst = 1.7
+export const ROCK_END = 6.35
 
 function randomSource(seed) {
   let state = seed >>> 0
@@ -234,9 +235,34 @@ function centroid(geometry) {
   return sum.multiplyScalar(.25/volume)
 }
 
+// A brief second impulse follows the initial separation as the exposed
+// interior vents. Use the same analytic transform for the rock on screen
+// and for ejecta born on it, independently of frame rate or pause.
+function pose(part,seconds,object) {
+  const {pivot,direction,axis,spin,delay,arrival,opening,inertia,vent,pressure}=part
+  const scale = 1-MathUtils.smoothstep(seconds,4.25,ROCK_END)
+  const wave = MathUtils.smoothstep(seconds,arrival,Math.min(arrival+.22,burst))
+  const t = Math.max(0,seconds-burst-delay)
+  const s = Math.max(0,seconds-vent)
+  const drift = t*t/(t+inertia)
+  const travel = (1-pressure)*drift+pressure*s*s/(s+.24)
+  object.quaternion.setFromAxisAngle(axis,spin*travel)
+  object.scale.setScalar(scale)
+  // T(center + displacement) * R * S * T(-center)
+  object.position.copy(pivot).applyQuaternion(object.quaternion).multiplyScalar(-scale)
+    .add(pivot).addScaledVector(direction,opening*wave+travel)
+}
+
+function pointAt(part,time,object,point,out) {
+  pose(part,time,object)
+  return out.copy(point).multiplyScalar(object.scale.x)
+    .applyQuaternion(object.quaternion).add(object.position)
+}
+
 export class Fracture {
   constructor(seed,material,small=false) {
     this.root = new Group()
+    this.seed = seed
     const random = randomSource(seed)
     const twist = (random()-.5)*.54
     const regions = cells(random)
@@ -274,25 +300,65 @@ export class Fracture {
       direction.normalize().multiplyScalar((1.04-.41*size)*(.81+.34*random()))
       const axis = new Vector3(random()-.5,random()-.5,random()-.5).normalize()
       const spin = (.8+random()*1.45)*(1-.7*size)
-      return {mesh,pivot,direction,axis,spin,delay,arrival,opening,inertia}
+      const vent = burst+delay+.47+1.12*random()
+      const pressure = .11+.12*random()
+      return {mesh,pivot,direction,axis,spin,delay,arrival,opening,inertia,vent,pressure,
+        rim:1+(rows-1)*border.length, count:border.length}
     })
   }
 
   update(seconds) {
-    const scale = 1-MathUtils.smoothstep(seconds,4.25,6.35)
-    this.root.visible = scale>0
-    for(const {mesh,pivot,direction,axis,spin,delay,arrival,opening,inertia} of this.parts) {
-      const wave = MathUtils.smoothstep(seconds,arrival,Math.min(arrival+.22,burst))
-      const t = Math.max(0,seconds-burst-delay)
-      // The impulse ramps to a constant drift; heavy pieces take longer.
-      const travel = t*t/(t+inertia)
-      const distance = opening*wave+travel
-      mesh.quaternion.setFromAxisAngle(axis,spin*travel)
-      mesh.scale.setScalar(scale)
-      // T(center + displacement) * R * S * T(-center)
-      mesh.position.copy(pivot).applyQuaternion(mesh.quaternion).multiplyScalar(-scale)
-        .add(pivot).addScaledVector(direction,distance)
+    this.root.visible = seconds<ROCK_END
+    for(const part of this.parts) pose(part,seconds,part.mesh)
+  }
+
+  // Populate both instanced passes once per split. The first sparks tear
+  // along the faults near the strike. Later bursts shear off the actual
+  // tumbling cut faces and inherit the velocity of that point on the rock.
+  ejecta(launch,impulse) {
+    const random=randomSource(this.seed ^ 0xbfe730d1)
+    const near=this.parts.filter(p=>p.arrival<.085)
+    const object=new Object3D(), point=new Vector3(), other=new Vector3()
+    const anchor=new Vector3(), velocity=new Vector3(), normal=new Vector3()
+    const dt=.002
+    for(let i=0;i<launch.count;i++) {
+      const early=i%7===0
+      const late=!early && i%2===0
+      const source=early ? near : this.parts
+      const part=source[Math.floor(random()*source.length)]
+      const {rim,count,mesh,vent,delay,arrival,inertia}=part
+      const {position}=mesh.geometry.attributes
+      const j=Math.floor(random()*count)
+      // The rim is followed by independent triples forming the cut facets.
+      if (late) {
+        const layer=Math.floor(3*random())
+        const base=rim+count+3*(2*(layer*count+j)+Math.floor(2*random()))
+        point.fromBufferAttribute(position,base)
+          .lerp(other.fromBufferAttribute(position,base+1),random())
+          .lerp(other.fromBufferAttribute(position,base+2),1-Math.sqrt(random()))
+        normal.fromBufferAttribute(mesh.geometry.attributes.normal,base)
+      } else {
+        point.fromBufferAttribute(position,rim+j)
+          .lerp(other.fromBufferAttribute(position,rim+(j+1)%count),random())
+        normal.copy(point).normalize()
+      }
+      const time=early ? .1+arrival+random()*1.45 :
+        late ? vent+random()**2*1.28 : burst+delay+random()*.42
+      pointAt(part,time,object,point,anchor)
+      normal.applyQuaternion(object.quaternion)
+      pointAt(part,time+dt,object,point,velocity).sub(anchor).divideScalar(dt)
+      const mass=random()
+      const speed=(early ? .032 : .33+.44*random())*(1.38-.94*mass)
+      other.set(random()-.5,random()-.5,random()-.5).normalize()
+      // Redirect the inward hemisphere so chips cannot launch through
+      // the parent face. Heavier pieces retain more of its original drift.
+      if (other.dot(normal)<0) other.reflect(normal)
+      velocity.addScaledVector(normal,speed*.34).addScaledVector(other,speed)
+      const radius=(early ? .00016+.00052*mass : (.0011+.014*mass**4)*inertia)
+      launch.setXYZW(i,anchor.x,anchor.y,anchor.z,time)
+      impulse.setXYZW(i,velocity.x,velocity.y,velocity.z,radius)
     }
+    launch.needsUpdate=impulse.needsUpdate=true
   }
 
   dispose() {

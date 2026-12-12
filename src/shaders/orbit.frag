@@ -1,7 +1,8 @@
 #ifndef FRACTURE
 varying vec2 vUv;
 #endif
-uniform float splitTime, splitSeed;
+uniform float splitTime, splitSeed, splitMotion;
+uniform mat3 impactBasis;
 uniform sampler2D daylight, cityLights, terrain, clouds, oceans, milkyWay, lunar;
 uniform highp sampler3D vapor;
 uniform mat3 skyBasis, earthBasis, celestialBasis;
@@ -99,6 +100,19 @@ struct Footprint {
     float frozen;
 };
 
+// Add a soft, isotropic filter to the projected pixel in the cloud plane.
+// Just multiplying the pixel gradients leaves magnified texels unchanged.
+// Factor J*transpose(J) + r²I so grazing views retain their long filter axis.
+void softenClouds(inout Footprint fp) {
+    vec2 u = vec2(fp.dx.x,fp.dy.x)*WEATHER_SPAN;
+    vec2 v = vec2(fp.dx.y,fp.dy.y)*WEATHER_SPAN;
+    float r = max(1.8,1.32*WEATHER_SPAN/fp.texels);
+    float x = sqrt(dot(u,u)+r*r);
+    float y = dot(u,v)/x;
+    fp.dx = vec2(x,y)/WEATHER_SPAN;
+    fp.dy = vec2(0.,sqrt(max(r*r,dot(v,v)+r*r-y*y)))/WEATHER_SPAN;
+}
+
 // VIIRS M11/I2/I1 is stored as a JPEG composite. Chrominance is much
 // coarser than luminance. Use it only to classify broad weather systems.
 float iceFraction(vec2 km, Footprint fp) {
@@ -115,11 +129,6 @@ float iceFraction(vec2 km, Footprint fp) {
 vec2 decks(vec2 km, Footprint fp, float blur) {
     if (fp.blend<=0.) return fp.globalDepth;
     vec2 uv = .5+km/WEATHER_SPAN;
-    // Soften just the boundary texels of each 8x8 luma block. Preserve
-    // the original derivatives, in particular on nearly tangent rays.
-    vec2 edge = mod(uv*fp.texels+4.,8.)-4.;
-    vec2 weight = clamp(edge*2.,-1.,1.)*(1.-smoothstep(.5,1.5,abs(edge)));
-    uv -= weight*(fp.texels>3000. ? .05 : .03)/fp.texels;
     vec3 bands = textureGrad(weatherRegion,uv,fp.dx*blur,fp.dy*blur).rgb;
     float luma = dot(bands,vec3(.299,.587,.114));
     vec2 depth = vec2(1.-fp.frozen,fp.frozen)*thickness(luma*1.025+.009);
@@ -140,7 +149,7 @@ vec2 reliefBand(vec2 p, vec2 toSun, mat2 basis, Footprint fp) {
 
 // Broad weather determines where cloud exists. This relief modulates the
 // density and illumination of the tops, including in otherwise white areas.
-vec2 reliefAt(inout vec2 p, vec2 sunSlope, Footprint fp, float pixel, bool fine, bool iceDeck) {
+vec2 reliefAt(inout vec2 p, vec2 sunSlope, Footprint fp, float pixel, bool iceDeck) {
     float fade = reliefMix*(1.-smoothstep(1.4,5.,pixel));
     if (fade<=.0 || probe) return vec2(0.);
     vec3 wind = vec3(p,iceDeck ? 19. : 3.);
@@ -148,17 +157,14 @@ vec2 reliefAt(inout vec2 p, vec2 sunSlope, Footprint fp, float pixel, bool fine,
     vec3 curl = field(wind.yzx+3.4*stream,17.6,pixel).rgb-.5;
     // Continuous horizontal shear breaks up straight scan lines without
     // scattering the whole bank, and advects with its parent layer.
-    p += fade*(1.46*stream.xy+.61*curl.yz);
-    vec2 pos = p+stream.yz*3.6+curl.zx*.78;
-    vec2 lightStep = sunSlope/max(1.,length(sunSlope))*clamp(1.1*pixel,.21,1.68);
+    p += fade*(1.26*stream.xy+.28*curl.yz);
+    vec2 pos = p+stream.yz*2.6+curl.zx*.36;
+    vec2 lightStep = sunSlope/max(1.,length(sunSlope))*clamp(1.1*pixel,.39,1.68);
     mat2 flow = iceDeck ? mat2(.54,-.16,.13,1.09) : mat2(.86,.51,-.51,.86);
-    vec2 detail = reliefBand(pos,lightStep,flow/269.,fp);
-    detail += .76*reliefBand(pos+curl.xy*.26,lightStep*.76,mat2(.47,-.88,.88,.47)*flow/87.,fp);
-    if (fine && pixel<.82) {
-        detail += .52*(1.-smoothstep(.32,.82,pixel))*
-            reliefBand(pos,lightStep*.58,mat2(.92,.39,-.39,.92)*flow/29.,fp);
-    }
-    return clamp(detail,vec2(-.52,-.45),vec2(.52,.45))*fade;
+    // Keep the billows, but avoid adding a layer of bright subpixel flecks.
+    vec2 detail = reliefBand(pos,lightStep,flow/338.,fp);
+    detail += .4*reliefBand(pos,lightStep*.76,mat2(.47,-.88,.88,.47)*flow/134.,fp);
+    return clamp(detail,vec2(-.52,-.45),vec2(.52,.45))*(.60*fade);
 }
 
 // Elsewhere use the global observed weather at its own resolution. Distort
@@ -170,10 +176,10 @@ vec2 globalDecks(vec3 pos, float pixel) {
     uv.x += cloudPhase+clockTime*.00000049;
     uv.y = clamp(uv.y,.002,.998);
     float lod = log2(max(1.,pixel*float(textureSize(clouds,0).x)/(PI2*EARTH)));
-    float map = textureLod(clouds,uv,lod).r;
+    float map = textureLod(clouds,uv,lod+.43).r;
     vec4 curl = field(flow.zxy*vec3(.71,1.35,1.),71.,pixel);
     float edge = map*(1.-map);
-    float cover = map+edge*(.71+.81*(wind.g-.5)+.91*(curl.b-.5));
+    float cover = map+edge*(.71+.65*(wind.g-.5)+.46*(curl.b-.5));
     float high = .56*smoothstep(.34,.82,wind.r);
     return thickness(cover)*vec2(1.-high,high);
 }
@@ -228,6 +234,10 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
         *(1.-smoothstep(1800.,5000.,heightKm));
     fp.globalDepth = vec2(0.);
     if (fp.blend<1.) fp.globalDepth = globalDecks(transpose(weatherFrame)*low,pixel);
+    // Relief is a separate, higher-resolution field. Filter it at the
+    // original pixel scale and soften the measured density and shadows.
+    Footprint reliefSamples = fp;
+    if (fp.blend>0.) softenClouds(fp);
     Footprint floorSamples = fp;
     if (fp.blend<1. && noon>0. && !probe) {
         vec3 toSun = local*EARTH+light*(3.4/max(.09,noon));
@@ -239,7 +249,10 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
     vec3 ambient = mix(vec3(.073,.106,.179),vec3(.295,.406,.572),elevation);
     vec3 direct = mix(vec3(1.18,.39,.14),vec3(1.11,1.09,1.04),smoothstep(.015,.355,noon));
     direct *= .23+1.05*elevation;
-    float forward = pow(max(0.,dot(dir,sunlight)),7.);
+    // Broad forward phase with a restrained silver lining at low sun.
+    float cosine = clamp(dot(dir,sunlight),-1.,1.);
+    float phase = inversesqrt(1.36-1.2*cosine);
+    float forward = .064*phase*phase*phase;
     float slant = inversesqrt(max(.2,mu));
     float transmission = 1.;
     vec3 radiance = vec3(0.);
@@ -249,8 +262,8 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
     vec2 crest = high.xy+2.34*wind;
     fp.frozen = iceFraction(crest,fp);
     vec2 filaments = vec2(0.);
-    if (fp.frozen>0. || fp.globalDepth.y>0.) filaments = reliefAt(crest,sunSlope,fp,pixel,fine,true);
-    float upper = decks(crest,fp,1.).y*(1.+.84*filaments.x);
+    if (fp.frozen>0. || fp.globalDepth.y>0.) filaments = reliefAt(crest,sunSlope,reliefSamples,pixel,true);
+    float upper = decks(crest,fp,1.24).y*(1.+.84*filaments.x);
     float upperOpacity = 1.-exp(-slant*upper);
     float iceSun = .91;
     if (fine && upper>.01 && noon>0.) {
@@ -268,8 +281,8 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
     float cap = decks(above,fp,1.6).y;
     float topLight = exp(-.52*cap/max(.24,noon));
     fp.frozen = iceFraction(bank,fp);
-    vec2 summit = reliefAt(bank,sunSlope,fp,pixel,fine,false);
-    float slopeLight = exp2(1.23*summit.y+.17*summit.x);
+    vec2 summit = reliefAt(bank,sunSlope,reliefSamples,pixel,false);
+    float slopeLight = exp2(.94*summit.y+.15*summit.x);
     int steps = fine ? 4 : 2;
     if (probe || pixel>28. || noon<-.1) steps = 1;
     float ds = 1./float(steps);
@@ -288,9 +301,14 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
         float path = 1.-z;
         float blocker = decks(p+sunSlope*(.92*path),fp,1.22).x;
         if (fine) blocker = mix(blocker,decks(p+sunSlope*(1.61*path),fp,1.52).x,.4);
-        float lit = topLight*exp(-.86*path*blocker/max(noon,.24));
+        // A second, more diffuse scattering term lifts the shaded interior.
+        // Thin edges receive less of this bounced light than dense crowns.
+        float tau = .86*path*blocker/max(noon,.24);
+        float beam = exp(-tau);
+        float diffuse = exp(-.31*tau)*(1.-exp(-1.7*column));
+        float lit = topLight*(.82*beam+.18*diffuse);
         float silver = max(0.,column-blocker)/(1.+column);
-        vec3 scatter = ambient*(.67+.39*z)+direct*(lit*(.92+.23*forward)+.37*silver)*slopeLight;
+        vec3 scatter = ambient*(.72+.34*z)+direct*(lit*.89+.29*beam*topLight*forward+.21*silver)*slopeLight;
         radiance += transmission*opacity*scatter;
         transmission *= 1.-opacity;
     }
@@ -325,14 +343,15 @@ vec3 damagedRock(vec3 color, vec3 local, vec3 east, vec3 light, float day, float
         float r = length(twisted);
         float q = r/radius;
         float angle = atan(twisted.y,twisted.x+.0001);
-        float phase = angle*floor(6.+5.*seed)+seed*27.+.21*sin(q*3.+seed);
+        float phase = angle*floor(6.+5.*seed)+seed*27.+.21*sin(q*3.+seed)+.37*coarse.b;
         float sine = abs(sin(.5*phase));
         float rayDist = sine*r*.22;
-        float branch = abs(sin(.5*phase+1.8*sin(.64*q+seed)+.9*coarse.a))*r*.17;
+        float branch = abs(sin(.5*phase+1.8*sin(.64*q+seed)+.9*coarse.a+.24*grit.g))*r*.17;
         float tip = reach*(.78+.16*cos(3.*angle+10.*seed)+.055*grit.g);
         float taper = 1.-smoothstep(.63*tip,tip,r);
-        float width = (.35+2.2*stress)*taper;
-        float crack = 1.-smoothstep(width*.28,width+aa,min(rayDist,branch+.53));
+        float width = (.35+2.2*stress)*taper*(1.+.47*grit.r);
+        float fissure = min(rayDist,branch+.53);
+        float crack = 1.-smoothstep(width*.28,width+aa,fissure);
         crack *= taper*smoothstep(.55,.97,q);
         float ring = exp(-abs(q-1.)*6.);
         float floorMask = 1.-smoothstep(.79,1.+aa/radius,q);
@@ -348,8 +367,15 @@ vec3 damagedRock(vec3 color, vec3 local, vec3 east, vec3 light, float day, float
         color *= 1.-.92*crack;
         vec3 melt = mix(vec3(.94,.058,.004),vec3(3.4,.68,.05),heat);
         float pool = 1.-smoothstep(.23,.96,q+.54*coarse.g+.27*grit.r);
-        color += melt*(.04+.96*heat)*(pool+.71*ring+.93*crack);
-        color += vec3(1.,.125,.012)*exp(-rayDist*.37)*taper*heat*.36;
+        // Cooler floating slag crosses the luminous floor. The hot seams
+        // stay on the rock when the pilot moves on to another impact.
+        float mantle = .5+.5*sin(5.*q+coarse.r*9.+grit.g*5.-clockTime*3.1);
+        float slag = smoothstep(.34,.87,mantle+grit.g*.42);
+        color += melt*(.04+.96*heat)*(pool*(.39+.78*slag)+.71*ring+.93*crack);
+        color += vec3(2.8,1.65,.49)*pool*slag*heat*heat;
+        color += vec3(1.,.125,.012)*exp(-fissure*.37)*taper*heat*.48;
+        float tipGlow = exp(-abs(r-tip*.72)/max(aa,tip*.055))*crack;
+        color += vec3(2.8,.85,.09)*tipGlow*heat;
     }
     if(hotSpot.w>.0) {
         float km = length(local-hotSpot.xyz)*EARTH;
@@ -430,7 +456,7 @@ vec3 planetAt(vec3 n, vec3 ray, float h, float inner, float sunAngle) {
 
     float shadow;
     vec4 skyClouds = cloudLight(local,ray,earthBasis*light,noon,h,inner,pixel,detail,shadow);
-    surface *= 1.-vec3(.57,.48,.35)*shadow;
+    surface *= 1.-vec3(.43,.36,.27)*shadow;
     surface = surface*(1.-skyClouds.a)+skyClouds.rgb;
     vec3 lights = cities(city,uv,weight.y,water);
     vec3 dark = albedo*vec3(.018,.048,.10) + skyClouds.a*vec3(.008,.016,.033);
@@ -475,7 +501,6 @@ vec3 environment(vec3 ray) {
 }
 
 #ifdef FRACTURE
-uniform mat3 impactBasis;
 varying vec3 vSource, vPoint, vSide;
 varying float vCrust, vEdge;
 void main() {
@@ -486,15 +511,18 @@ void main() {
     float t = splitTime;
     float blast = max(0.,t-1.7);
     float wave = acos(clamp(original.y,-1.,1.));
-    vec2 st = vSource.xz+vSource.y*vec2(.42,.17)+vec2(.017,.021)*splitSeed;
-    float veins = texture2D(clouds,st*.34).r;
-    float rock = texture2D(clouds,st*1.89+.08*veins).r;
-    float noise = .68*veins+.32*rock;
-    float arrival = .71*wave+.21*noise+.065*sin(dot(st,vec2(16.,21.)));
+    // A continuous rock field spans opposite sides of a newly opened
+    // fissure. Sample in rest coordinates so it stays on spinning slabs.
+    vec3 st = vSource+vec3(.017,.021,.034)*splitSeed;
+    vec4 fold = texture(vapor,st*2.38);
+    vec4 grain = texture(vapor,st*11.4+.24*fold.rga);
+    float noise = .68*fold.g+.32*grain.b;
+    float delay = (.17*(noise-.5)+.086*(fold.b-.5))*min(1.,wave*3.);
+    float arrival = clamp((3.4/PI2)*wave+delay,0.,1.7);
     float spread = smoothstep(arrival-.1,arrival+.16,t);
     float cooling = exp(-blast*.56);
-    float flash = exp(-abs(t-1.78)*7.);
-    vec3 lava = vec3(1.,.118,.009)+vec3(.0,.38,.055)*pow(noise,2.);
+    float flash = exp(-abs(t-1.78)*7.)*splitMotion;
+    vec3 lava = mix(vec3(.96,.051,.003),vec3(1.17,.38,.035),noise*cooling);
     vec3 color;
     if (vCrust > .5) {
         vec3 n = normalize(impactBasis * original);
@@ -502,26 +530,68 @@ void main() {
         float separation = smoothstep(1.68,3.9,t);
         surf *= mix(1.,.28+.6*max(dot(normalize(vSide),sun),0.),separation);
         float px = max(.0001,fwidth(vEdge));
-        float width = (.00025+.002*noise+.005*flash)*smoothstep(0.,1.2,t);
-        float hot = 1.-smoothstep(width,width+px,vEdge);
-        float halo = exp(-vEdge*(134.-53.*noise));
-        float rim = exp(-abs(t-arrival)*16.);
-        color = surf + lava*spread*cooling*(hot*(3.8+7.*flash)+halo*(.4+.95*noise));
-        color += vec3(.48,.82,1.)*rim*.64;
-        color += vec3(1.,.38,.09)*flash*(.22+1.4*halo);
+        float width = (.00032+.0028*noise+.005*flash)*smoothstep(0.,1.2,t);
+        float d = vEdge*(.65+.73*grain.g);
+        float hot = 1.-smoothstep(width,width+px,d);
+        float halo = exp(-d*(119.-53.*noise));
+        float rim = exp(-abs(t-arrival)*12.)*splitMotion;
+        float stress = exp(-d*41.)*spread;
+        float splinter = 1.-smoothstep(.0,.074+min(.14,px*5.),abs(fold.r+.25*grain.r-.59));
+        // A moving band of fine faults and dark scorched lips surrounds
+        // the white-hot line, then cools into a ragged basalt edge.
+        color = surf*(1.-stress*(.76+.16*grain.r));
+        color += lava*spread*cooling*(hot*(3.8+5.*flash)+halo*(.38+.91*noise));
+        color += lava*splinter*stress*cooling*(.8+2.45*rim);
+        color += vec3(1.,.76,.38)*hot*spread*(rim*2.7+.94*flash);
+        color += vec3(.39,.67,1.)*rim*(.15+.56*halo);
+        color += vec3(1.,.38,.09)*flash*(.09+1.13*halo);
         color += vec3(.35,.85,1.)*3.1*exp(-wave*92.)*(1.-smoothstep(.7,1.95,t));
     } else {
-        // Freshly exposed rock cools from the outer rim toward the mantle.
-        float a = max(.0,1.-depth);
-        float plume = smoothstep(.37,.94,noise+.45*a-.043*blast);
-        float crustLight = .12+.4*abs(dot(normalize(vSide),sun));
-        color = vec3(.18,.079,.054)*crustLight*(.4+rock);
-        color += lava * (plume*2.7+.09+1.5*a+flash*2.7)*cooling;
-        color += vec3(1.,.49,.11)*smoothstep(.52,.98,a)*cooling*5.;
+        float a = max(0.,1.-depth);
+        float strata = sin(154.*a+9.*fold.b+2.3*grain.g);
+        float fissure = abs(.57-fold.r-.17*(grain.a-.5)-.048*strata);
+        float seam = 1.-smoothstep(.005,.039+min(.08,fwidth(fissure)),fissure);
+        float plume = smoothstep(.47,.81,noise+.34*a+.08*strata-.078*blast);
+        float crustLight = .16+.67*abs(dot(normalize(vSide),sun));
+        float core = smoothstep(.22,.81,a);
+        vec3 basalt = vec3(.12,.086,.076)*crustLight*(.23+grain.b+.16*strata);
+        float vent = smoothstep(.008,.16,a)*(.23+1.8*plume);
+        float temperature = max(cooling,exp(-blast*.38)*core);
+        color = basalt + lava*(vent+seam*(.74+1.24*plume)+flash*1.8)*temperature;
+        color += vec3(1.,.49,.11)*(core*4.1+seam*plume)*temperature*temperature;
     }
     gl_FragColor=vec4(color,1.);
 }
 #else
+// Project the pressure shell from the original strike, even if the point
+// is well off-centre or the camera moves during the rupture.
+vec3 pressureCloud(vec3 ray, float h, float t) {
+    vec3 focus = impactBasis[1]-vec3(0.,h,0.);
+    float travel = dot(ray,focus);
+    if (travel<=0. || t<=0. || t>=3.65) return vec3(0.);
+    vec3 p = (travel*ray-focus)*impactBasis;
+    float r = length(p);
+    float scale = clamp(1.7*length(focus),.09,1.);
+    float radius = scale*(.012+1.43*t/(1.+.52*t));
+    float q = r/radius;
+    if (q>1.65) return vec3(0.);
+    // Intersect the near side of the shell. Turbulence expands with the
+    // blast and breaks into filaments as the dust becomes transparent.
+    vec3 local = p/radius - (ray*impactBasis)*sqrt(max(0.,1.-q*q));
+    vec3 st = local*.49+vec3(.033,.084,.018)*splitSeed;
+    vec4 flow = textureLod(vapor,st-.09*t,0.);
+    vec4 fine = textureLod(vapor,st*3.1+.143*flow.rgb-.18*t,0.);
+    float n = dot(flow.rb-.5,vec2(.71,.27))+.39*(fine.g-.5);
+    float rim = q-1.+n*.24;
+    float falloff = smoothstep(.0,.095,t)*exp(-1.16*t)*(1.-smoothstep(2.6,3.64,t));
+    float shock = exp(-abs(rim)*55.)*smoothstep(-.38,.12,n);
+    float dust = exp(-abs(rim+.16)*4.7)*smoothstep(-.3,.38,n+.12);
+    vec3 gas = mix(vec3(1.24,.28,.052),vec3(.21,.14,.13),smoothstep(.04,1.74,t));
+    vec3 glow = vec3(2.35,1.36,.74)*shock+gas*dust*1.48;
+    glow += vec3(1.,.57,.16)*exp(-3.35*q)*exp(-1.25*t)*2.6;
+    return glow*falloff*splitMotion*smoothstep(.0,.24,travel/length(focus));
+}
+
 void main() {
     if(probe) {
         vec2 a = (vUv-.5)*vec2(PI2,PI2*.5);
@@ -543,14 +613,15 @@ void main() {
         // The outward pressure front and hot interior sit behind those cells.
         float t = max(0.,splitTime-1.7);
         float r = length(ray.xz)*h;
-        float fire = exp(-abs(t-.18)*3.)*smoothstep(1.3,1.86,splitTime);
-        float front = abs(r-(.47+t*1.82));
-        vec3 corona = vec3(.11,.46,1.2)*exp(-abs(r-1.)*112.)*exp(-t*5.);
-        corona += vec3(1.,.26,.075)*fire*exp(-front*7.)*3.;
-        corona += vec3(1.,.63,.35)*smoothstep(.05,.38,t)*exp(-t*1.4-front*59.)*4.8;
-        float hot = smoothstep(1.3,1.82,splitTime)*exp(-t*.77);
-        corona += vec3(1.,.245,.042)*hot*(2.3*exp(-1.9*r)+5.*exp(-8.*r));
-        cleared = space(ray,sunAngle) + corona*smoothstep(-.1,.08,-ray.y);
+        vec3 corona = vec3(.11,.46,1.2)*exp(-abs(r-1.)*112.)*exp(-t*4.);
+        // The deeper mantle remains luminous between the drifting slabs.
+        float hot = smoothstep(.72,1.82,splitTime)*exp(-t*.91);
+        vec3 radial = (vec3(0.,h,0.)-ray*(h*ray.y))*impactBasis;
+        vec4 billow = textureLod(vapor,radial/(.34+t*.31)+splitSeed*.073,0.);
+        float streak = exp(-abs(r-(.38+.74*t+.21*billow.b))*12.);
+        corona += vec3(1.,.213,.026)*hot*(1.+billow.g)*(1.34*exp(-2.1*r)+streak*.54);
+        corona += vec3(1.,.63,.29)*hot*exp(-r*6.)*(2.8+1.6*billow.r);
+        cleared = space(ray,sunAngle) + corona*smoothstep(-.1,.08,-ray.y)+pressureCloud(ray,h,t);
         if (splitTime < 5.6) {
             gl_FragColor = vec4(cleared,1.);
             return;

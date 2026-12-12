@@ -89,7 +89,7 @@ export class Space {
     this.damage = new SurfaceDamage()
     this.uniforms = {
       ...this.damage.uniforms, ...this.regions.uniforms, ...this.weather.uniforms, fineDetail:V(!small),
-      splitTime:V(-1), splitSeed:V(0),
+      splitTime:V(-1), splitSeed:V(0), splitMotion:V(1), impactBasis:V(new Matrix3()),
       ...maps, vapor:V(flowVolume()), skyBasis:V(new Matrix3()), earthBasis:V(new Matrix3()), celestialBasis:V(new Matrix3()),
       extent:V(new Vector2()), sun:V(new Vector3()), moon:V(new Vector3()),
       heightKm:V(420), clockTime:V(0), cloudPhase:V(0), probe:V(false),

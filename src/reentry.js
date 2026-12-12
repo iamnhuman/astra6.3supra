@@ -12,7 +12,8 @@ import shardVert from './shaders/shard.vert?raw'
 import shardFrag from './shaders/shard.frag?raw'
 import ablation from './shaders/ablation.glsl?raw'
 import { ReentryFire } from './fire.js'
-import { FIRST_PANEL_RELEASE, BURNOUT } from './flight.js'
+import { CHASSIS_END, REDUCED_MOTION, panelPose } from './panel-motion.js'
+import { FIRST_PANEL_RELEASE, BURNOUT, ENTRY_DURATION } from './flight.js'
 
 // Extend the existing paint, glass and trim programs.
 function addHeat(material, uniforms) {
@@ -22,28 +23,35 @@ function addHeat(material, uniforms) {
   material.onBeforeCompile = function(program, renderer) {
     original.call(this,program,renderer)
     program.uniforms.entryHeat = uniforms.heat
-    program.uniforms.entryLoss = uniforms.loss
-    program.uniforms.panelLoss = uniforms.panelLoss
+    program.uniforms.entryTime = uniforms.elapsed
+    program.uniforms.entryFlow = uniforms.flow
     program.uniforms.flameTime = uniforms.flameTime
     program.vertexShader = 'attribute vec4 restPoint; varying vec4 hullPoint;\n' +
       program.vertexShader.replace('#include <project_vertex>',
-        '#include <project_vertex>\n hullPoint = restPoint * vec4(3.,3.,3.,1.);')
-    program.fragmentShader = 'uniform float entryHeat, entryLoss, panelLoss, flameTime; varying vec4 hullPoint;\n' +
+        '#include <project_vertex>\n hullPoint = restPoint * vec4(3.,3.,3.,8.);')
+    program.fragmentShader = 'uniform float entryHeat, entryTime, flameTime; uniform highp sampler3D entryFlow; varying vec4 hullPoint;\n' +
       program.fragmentShader.replace('#include <opaque_fragment>',ablation+'\n#include <opaque_fragment>')
   }
 }
 
-// Store the undamaged shape once. The cracks then stay on the metal when
-// individual panels tumble. The fourth component marks the detached panels.
+// The fourth short stores the time the burn front reaches each vertex.
+// Use the actual extent of each panel, including irregular imported meshes.
+// The fragment shader and the cinders read the same burn clock.
 function mapHull(vehicle,meshes,parts) {
   vehicle.body.updateWorldMatrix(true,true)
   const inverse=new Matrix4().copy(vehicle.body.matrixWorld).invert()
+  const fixtureInverse=vehicle.fixture.matrix.clone().invert()
   const local=new Matrix4(), point=new Vector3()
   const scale=32767/3 // normalized signed shorts cover ±3 metres
-  const sources=[], owners=new Map()
+  const owners=new Map(), sections=new Map()
   for(const part of parts) part.group.traverse(node=>owners.set(node,part))
   for(const mesh of meshes) {
     const part=owners.get(mesh)
+    if (!sections.has(part)) {
+      const end=part ? part.burnEnd : CHASSIS_END
+      sections.set(part,{part,end,start:end-(part ? 1.05 : 1.24),lo:Infinity,hi:-Infinity,skins:[],samples:[]})
+    }
+    const section=sections.get(part)
     const position=mesh.geometry.attributes.position
     const rest=new Int16BufferAttribute(4*position.count,4,true)
     local.multiplyMatrices(inverse,mesh.matrixWorld)
@@ -53,15 +61,34 @@ function mapHull(vehicle,meshes,parts) {
       rest.array[4*i]=Math.round(x*scale)
       rest.array[4*i+1]=Math.round(y*scale)
       rest.array[4*i+2]=Math.round(z*scale)
-      rest.array[4*i+3]=part ? 32767 : 0
-      // Pick points on the actual skin, excluding the cabin and engine bay.
-      if(i%43===0 && (Math.abs(x)>.72 || Math.abs(z)>1.9 || y>.4)) {
-        sources.push({x,y,z,part})
-      }
+      // The front runs downwind, obliquely across a broad bumper or axle.
+      const along=Math.round((z+.51*x-.34*y)*8000)
+      rest.array[4*i+3]=along
+      section.lo=Math.min(section.lo,along)
+      section.hi=Math.max(section.hi,along)
     }
     mesh.geometry.setAttribute('restPoint',rest)
+    section.skins.push(rest)
   }
-  return sources
+  for (const section of sections.values()) {
+    const {part,start,end,lo,hi,skins,samples}=section
+    for (const rest of skins) for (let i=0;i<rest.count;i++) {
+      const f=(rest.array[i*4+3]-lo)/Math.max(1,hi-lo)
+      // Reserve time on either side for small pits in the eroding edge.
+      const time=MathUtils.lerp(start+.12,end-.12,f)
+      rest.setW(i,time/8)
+      if (i%29!==0) continue
+      const point=new Vector3().fromBufferAttribute(rest,i).multiplyScalar(3)
+      if (part || Math.abs(point.x)>.72 || Math.abs(point.z)>1.9 || point.y>.4)
+        samples.push({point,time})
+    }
+    samples.sort((a,b)=>a.time-b.time)
+    if (part && samples.length) {
+      // Move the flame towards the last patch of surviving material.
+      part.lastHot=samples.at(-1).point.clone().applyMatrix4(fixtureInverse).sub(part.start)
+    }
+  }
+  return [...sections.values()]
 }
 
 function stream(geometry, vertexShader, fragmentShader, uniforms) {
@@ -106,27 +133,53 @@ function shardGeometry() {
   return geometry
 }
 
-function debrisCloud(sources,uniforms,small) {
-  const count=small ? 22 : 42, trails=small ? 3 : 5
+function debrisCloud(sections,fixture,uniforms,small) {
+  const flakes=[]
+  for(const {part,samples} of sections) {
+    if (!samples.length) continue
+    const hot=part ? (small ? 8 : 17) : (small ? 18 : 38)
+    const loose=part ? (small ? 2 : 3) : 0
+    // Stratify by burn time. Each part drops chips as it tears loose and
+    // then sheds hot metal all the way along the retreating edge.
+    for (let i=-loose;i<hot;i++) {
+      const f=i<0 ? Math.random() : (i+Math.random())/hot
+      const {point,time}=samples[Math.floor(f*samples.length)]
+      const release=i<0 ? part.release-.13*Math.random() : time-.028
+      const life=i<0 ? .76+Math.random()*.63 : .38+Math.random()*.42
+      flakes.push({point,part,release,life:Math.min(life,ENTRY_DURATION-.14-release)})
+    }
+  }
+  const count=flakes.length, trails=small ? 3 : 5
   const metal=shardGeometry(), wake=sparks(count*trails)
-  const launch=[], impulse=[]
+  const launch=[], slowLaunch=[], impulse=[]
   const random=Math.random
-  const v=new Vector3()
-  for(let i=0;i<count;i++) {
-    const {x,y,z,part}=sources[Math.floor(random()*sources.length)]
-    // Loose flakes lift off the leading panels just before the fasteners let
-    // go. The rest peel away progressively from the nose towards the tail.
-    const release=part ? part.release-.13*random() : 5.28+.15*z+.47*random()
-    launch.push(x,y,z,release)
-    v.set(x+.9*(random()-.5),y*1.7+random()-.5,0).normalize()
-    v.multiplyScalar(.8+random()*2.8)
-    impulse.push(v.x,v.y,.13+random()*1.45,.67+random()*.77)
+  const pose=new Group(), v=new Vector3(), prev=new Vector3()
+  const inverse=fixture.matrix.clone().invert()
+  function origin(out,point,part,time,motion) {
+    out.copy(point)
+    if (!part) return
+    panelPose(part,time,motion,pose)
+    out.applyMatrix4(inverse).sub(part.start).applyQuaternion(pose.quaternion)
+      .add(pose.position).applyMatrix4(fixture.matrix)
+  }
+  for(const {point,part,release,life} of flakes) {
+    origin(v,point,part,release,REDUCED_MOTION)
+    slowLaunch.push(v.x,v.y,v.z)
+    origin(v,point,part,release,1)
+    launch.push(v.x,v.y,v.z,release)
+    // Inherit the velocity of this particular spot on the rotating metal.
+    origin(prev,point,part,release-.01,1)
+    v.sub(prev).multiplyScalar(100).clampLength(0,4)
+    const spread=part && release<part.release ? 2.7 : 1.3
+    impulse.push(v.x+(random()-.5)*spread,v.y+(random()-.5)*spread,
+      v.z+.45+random()*1.45,life)
   }
   // Each group of trailing sparks shares its parent shard's trajectory.
-  for(const [name,values] of [['launch',launch],['impulse',impulse]]) {
+  for(const [name,values] of [['launch',launch],['slowLaunch',slowLaunch],['impulse',impulse]]) {
     const data=new Float32Array(values)
-    metal.setAttribute(name,new InstancedBufferAttribute(data,4))
-    wake.setAttribute(name,new InstancedBufferAttribute(data,4,false,trails))
+    const size=name==='slowLaunch' ? 3 : 4
+    metal.setAttribute(name,new InstancedBufferAttribute(data,size))
+    wake.setAttribute(name,new InstancedBufferAttribute(data,size,false,trails))
   }
   metal.instanceCount=count
   const shards=new Mesh(metal,new ShaderMaterial({
@@ -155,6 +208,7 @@ const panels = [
   ['door_L_',   5.05, [.8,.69,0],     [1.74,1.17,-.63],  [-.83,-1.74,.62]],
   ['tailgate_', 5.18, [0,1.03,-1.48], [-.76,1.34,-.55],  [-1.27,.54,1.39]],
 ]
+const lastRelease=Math.max(...panels.map(row=>row[1]))
 
 // Some source meshes batch both wheels or several body panels. Copy just the
 // referenced vertices, including quantised positions, UVs and baked colours.
@@ -213,7 +267,8 @@ function separateParts({fixture,id,runningGear}) {
     const group=new Group(), start=new Vector3(...pivot)
     group.position.copy(start)
     fixture.add(group)
-    parts.push({group,name,release,start,speed:new Vector3(...velocity),spin})
+    const burnEnd=BURNOUT-.59*(lastRelease-release)-(name.startsWith('wheel') ? 0 : .08)
+    parts.push({group,name,release,start,speed:new Vector3(...velocity),spin,burnEnd})
   }
   const byName=Object.fromEntries(parts.map(p=>[p.name,p]))
   const door=x=>byName[x<0?'door_R_':'door_L_'].group
@@ -279,7 +334,7 @@ export class Reentry {
   constructor(vehicle, small) {
     this.vehicle = vehicle
     this.uniforms = {
-      heat:{value:0}, elapsed:{value:0}, breakup:{value:0}, loss:{value:0}, panelLoss:{value:0}, motion:{value:1},
+      heat:{value:0}, elapsed:{value:0}, breakup:{value:0}, motion:{value:1},
     }
     this.parts = separateParts(vehicle)
     this.pairedWheels = this.parts.filter(p=>p.axle)
@@ -295,7 +350,7 @@ export class Reentry {
     this.plasma = stream(new PlaneGeometry(1,1,small?40:72,small?48:88),plasmaVert,plasmaFrag,this.uniforms)
     this.embers = stream(sparks(small ? 320 : 750),sparkVert,sparkFrag,this.uniforms)
     this.debris = new Group()
-    this.debris.add(...debrisCloud(sources,this.uniforms,small))
+    this.debris.add(...debrisCloud(sources,vehicle.fixture,this.uniforms,small))
     this.debris.visible = false
     this.effects = new Group()
     this.effects.add(this.plasma,this.embers,this.debris)
@@ -303,6 +358,7 @@ export class Reentry {
     vehicle.body.add(this.effects)
     this.fire = new ReentryFire(vehicle,this.parts,small)
     this.uniforms.flameTime = this.fire.mesh.material.uniforms.time
+    this.uniforms.flow = this.fire.mesh.material.uniforms.flow
   }
 
   update(flight, reduced) {
@@ -317,20 +373,12 @@ export class Reentry {
     this.uniforms.heat.value = heat
     this.uniforms.elapsed.value = burnTime
     this.uniforms.breakup.value = breakup
-    this.uniforms.loss.value = MathUtils.smoothstep(burnTime,5.05,6.46)
-    this.uniforms.panelLoss.value = MathUtils.smoothstep(burnTime,6.14,BURNOUT)
-    this.uniforms.motion.value = reduced ? .3 : 1
+    this.uniforms.motion.value = reduced ? REDUCED_MOTION : 1
     fixture.visible = burnTime < BURNOUT
     if (burnTime >= this.parts[0].release) for (const lamp of lights) lamp.mesh.visible = false
-    for (const {group,start,speed,spin,release} of this.parts) {
-      const t = Math.max(0,burnTime-release)*this.uniforms.motion.value
-      // Integrated drag damps lateral velocity. Wind pressure then carries
-      // the loose panels behind the car while the wheels retain their spin.
-      const travel=Math.log1p(.63*t)/.63
-      group.position.copy(start).addScaledVector(speed,travel)
-      group.position.z-=.47*t*t
-      group.position.y-=.16*t*t
-      group.rotation.set(travel*spin[0],travel*spin[1],travel*spin[2])
+    for (const part of this.parts) {
+      part.group.visible = burnTime < part.burnEnd
+      panelPose(part,burnTime,this.uniforms.motion.value,part.group)
     }
     this.fire.update(flight,reduced)
   }

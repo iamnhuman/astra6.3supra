@@ -1,3 +1,5 @@
+import { PERIOD, TRAVEL } from './beam-timing.js'
+
 // The upper voices stay put across chord changes where possible. Durations
 // vary so the harmony can breathe independently of the flight controls.
 const score = [
@@ -49,6 +51,61 @@ function ambience(output) {
   return bus
 }
 
+const RATE = 24000
+const EMBERS = 4.65
+const TAU = Math.PI*2
+
+// Four pulses match the luminous waves leaving the car. The two sustained
+// tones make whole cycles in the loop, and each chirp decays before the seam.
+function beamLoop(ctx) {
+  const period = Math.round(PERIOD*RATE)
+  const buffer = ctx.createBuffer(2,period*4,RATE)
+  const left = buffer.getChannelData(0), right = buffer.getChannelData(1)
+  for (let i=0; i<left.length; i++) {
+    const t = (i%period)/RATE, phase = TAU*i/left.length
+    const flash = (1-Math.exp(-990*t))*Math.exp(-31*t)
+    const bend = 24*(1-Math.exp(-42*t))
+    const a = TAU*(171*t+bend), b = a*1.017
+    const hum = .026+.008*Math.cos(phase*4)
+    const f = 127*phase+.68*Math.sin(phase*8)
+    const g = 131*phase+.71*Math.sin(phase*8)
+    const pan = .22*Math.sin(phase)
+    left[i] = hum*(Math.sin(f)+.33*Math.sin(2*f)+.27*Math.sin(g))
+      + flash*(1+pan)*(.052*Math.sin(a)+.018*Math.sin(2*b))
+    right[i] = hum*(Math.sin(g)+.33*Math.sin(2*g)+.27*Math.sin(f))
+      + flash*(1-pan)*(.052*Math.sin(b)+.018*Math.sin(2*a))
+  }
+  return buffer
+}
+
+// Sparse, independently panned bursts. A short crack, a bending metallic
+// overtone and a softer noise tail are baked once instead of spawning nodes.
+function emberFall(ctx) {
+  const buffer = ctx.createBuffer(2,Math.round((6.95-EMBERS)*RATE),RATE)
+  const left = buffer.getChannelData(0), right = buffer.getChannelData(1)
+  for (let offset=0; offset<left.length;) {
+    const remaining = 1-offset/left.length
+    const pan = Math.random()
+    const l = Math.sqrt(1-pan), r = Math.sqrt(pan)
+    const size = .3+Math.random()*.7, hz = 2850-1920*size
+    const level = .067*size*Math.min(1,remaining*3)
+    const count = Math.min(left.length-offset, Math.ceil(RATE*.18*size))
+    let previous = 0
+    for (let j=0; j<count; j++) {
+      const t = j/RATE, noise = 2*Math.random()-1
+      const life = (count-1-j)/count
+      const ring = Math.sin(TAU*hz*t*(1-.98*t))
+      const sample = level*Math.min(1,j/12)*life**4*
+        ((noise-previous)*life**5 + .51*ring)
+      previous = noise
+      left[offset+j] += l*sample
+      right[offset+j] += r*sample
+    }
+    offset += Math.round(RATE*(.011+.069*Math.random()))
+  }
+  return buffer
+}
+
 export class FlightAudio {
   constructor() {
     this.enabled = false
@@ -60,7 +117,7 @@ export class FlightAudio {
     this.enabled = enabled
     clearTimeout(this.suspendTimer)
     if (!enabled) {
-      this.stopBattle()
+      this.stopEffects()
       if (this.ctx) this.fade(false)
       return false
     }
@@ -83,7 +140,7 @@ export class FlightAudio {
   setPaused(paused) {
     if (this.paused === paused) return
     this.paused = paused
-    if (paused) this.stopBattle()
+    if (paused) this.stopEffects()
     if (!this.enabled || !this.ctx) return
     if (!paused) this.ctx.resume().catch(() => {})
     this.fade(!paused)
@@ -101,6 +158,8 @@ export class FlightAudio {
     const ctx = this.ctx
     this.master = gain(ctx.destination, 0)
     this.battleBuffer = this.battleSeed = null
+    this.beamBuffer = beamLoop(ctx)
+    this.emberBuffer = emberFall(ctx)
     this.pad = ambience(this.master)
     this.timbre = wave(ctx, [0, 1, 0.32, 0.18, 0.072, 0.048, 0.025, 0.01])
     this.bar = this.nextChange = 0
@@ -145,6 +204,9 @@ export class FlightAudio {
     this.rush = filter(this.hiss, 'bandpass', 620, 1.1)
     noise.connect(filter(this.buffet, 'bandpass', 96, 0.82))
     noise.connect(this.rush)
+    this.contact = gain(this.cabin,0)
+    this.grind = filter(this.contact,'bandpass',240,1.12)
+    noise.connect(this.grind)
     this.thump = ctx.createOscillator()
     this.thump.frequency.value = 122
     this.thump.connect(this.impact)
@@ -153,70 +215,93 @@ export class FlightAudio {
     this.crank.start()
   }
 
-  stopBattle() {
-    if (!this.cue) return
-    const {source, envelope} = this.cue
+  stopCue(key, release=.005) {
+    if (!this[key]) return
+    const {source,envelope} = this[key]
     const now = this.ctx.currentTime
-    envelope.gain.setTargetAtTime(0,now,.005)
-    source.stop(now+.03)
-    this.cue = null
+    envelope.gain.setTargetAtTime(0,now,release)
+    source.stop(now+6*release)
+    this[key] = null
   }
 
-  // Synthesis runs outside the frame loop. Seek to the simulation clock
-  // whenever sound is enabled mid-shot or a long frame causes clock drift.
-  battle(time,seed,sustain=false) {
-    if (!this.enabled || this.paused || !this.ctx) return
-    if (time < 0 || time >= 8.45) return this.stopBattle()
-    if (seed !== this.battleSeed) {
-      this.stopBattle()
-      this.battleSeed = seed
-      this.battleBuffer = null
-      if (!this.battleWorker) {
-        try {
-          this.battleWorker = new Worker(new URL('./battle-audio.js',import.meta.url),{type:'module'})
-        } catch (error) {
-          console.warn('Звук боевого режима недоступен',error)
-          return
-        }
-        this.battleWorker.onerror = ()=>{
-          this.battleWorker.terminate()
-          this.battleWorker = null
-        }
-        this.battleWorker.onmessage = ({data})=>{
-          if (data.seed !== this.battleSeed || !this.ctx) return
-          const buffer = this.ctx.createBuffer(2,data.left.length,data.rate)
-          buffer.copyToChannel(data.left,0)
-          buffer.copyToChannel(data.right,1)
-          this.battleBuffer = buffer
-        }
-      }
-      this.battleWorker.postMessage(seed)
-    }
-    const ctx = this.ctx
-    const now = ctx.currentTime
-    if (!this.battleBuffer) return
-    // A miss can be held indefinitely. Only a real hit may play the impact
-    // and breakup, which begin at 1.2 seconds in the synthesized buffer.
-    if (this.cue && this.cue.sustain===sustain &&
-        (sustain || Math.abs(now-this.cue.start-time)<.12)) return
-    this.stopBattle()
-    const source = ctx.createBufferSource()
-    const envelope = gain(this.master,0)
-    source.buffer = this.battleBuffer
-    if (sustain) {
-      source.loop = true
-      source.loopStart = 1.025
-      source.loopEnd = 1.19
-    }
+  stopEffects() {
+    for (const key of ['cue','beamCue','emberCue']) this.stopCue(key)
+    if (this.ctx && this.contact) this.contact.gain.setTargetAtTime(0,this.ctx.currentTime,.01)
+  }
+
+  // Seek once when a sound starts or resumes. Long frames can cause the
+  // audio and simulation clocks to drift apart, including on a held beam.
+  playCue(key, buffer, elapsed, loop=false) {
+    const ctx=this.ctx, now=ctx.currentTime
+    const cue=this[key]
+    if (cue && cue.source.buffer===buffer && Math.abs(now-cue.start-elapsed)<.11) return
+    this.stopCue(key)
+    if (!buffer || elapsed<0 || (!loop && elapsed>=buffer.duration)) return
+    const source=ctx.createBufferSource()
+    const envelope=gain(this.master,0)
+    source.buffer=buffer
+    source.loop=loop
     source.connect(envelope)
-    source.onended = ()=>{
+    source.onended=()=>{
       source.disconnect()
       envelope.disconnect()
-      if (this.cue?.source === source) this.cue = null
+      if (this[key]?.source===source) this[key]=null
     }
-    envelope.gain.setTargetAtTime(1,now,.005)
-    source.start(now,time)
-    this.cue = {source,envelope,start:now-time,sustain}
+    envelope.gain.setTargetAtTime(1,now,.003)
+    source.start(now,elapsed%buffer.duration)
+    this[key]={source,envelope,start:now-elapsed}
+  }
+
+  // Render the long rupture only once a strike starts weakening the crust.
+  // A miss or a quick tap still plays immediately without a worker round trip.
+  prepareRupture(seed) {
+    if (seed===this.battleSeed) return
+    this.battleSeed=seed
+    this.battleBuffer=null
+    if (!this.battleWorker) {
+      try {
+        this.battleWorker = new Worker(new URL('./battle-audio.js',import.meta.url),{type:'module'})
+      } catch (error) {
+        console.warn('Звук разрушения Земли недоступен',error)
+        return
+      }
+      this.battleWorker.onerror = ()=>{
+        this.battleWorker.terminate()
+        this.battleWorker = null
+      }
+      this.battleWorker.onmessage = ({data})=>{
+        if (data.seed !== this.battleSeed || !this.ctx) return
+        const buffer = this.ctx.createBuffer(2,data.left.length,data.rate)
+        buffer.copyToChannel(data.left,0)
+        buffer.copyToChannel(data.right,1)
+        this.battleBuffer = buffer
+      }
+    }
+    this.battleWorker.postMessage(seed)
+  }
+
+  battle(time,seed,focus=0,age=0) {
+    if (!this.enabled || this.paused || !this.ctx) return
+    const now=this.ctx.currentTime
+    if (age>0) {
+      // Keep the first attack audible at low frame rates.
+      this.playCue('beamCue',this.beamBuffer,age<.075 ? 0 : age,true)
+      const arrival = age-TRAVEL
+      const contact = arrival>=0 && focus>0
+      const surge = Math.exp(-31*(Math.max(0,arrival)%PERIOD))
+      this.grind.frequency.setTargetAtTime(232+870*focus+210*surge,now,.02)
+      this.contact.gain.setTargetAtTime(contact ? .085+.24*focus+.21*surge : 0,now,.012)
+    } else if (this.beamCue) {
+      this.stopCue('beamCue',.024)
+      this.contact.gain.setTargetAtTime(0,now,.024)
+    }
+    if (time<0) {
+      this.stopCue('cue')
+      if (age>0 && focus>.2) this.prepareRupture(seed)
+      return
+    }
+    this.prepareRupture(seed)
+    this.playCue('cue',this.battleBuffer,time)
   }
 
   // Keep all envelopes on the simulation clock so pausing, resetting or
@@ -226,19 +311,22 @@ export class FlightAudio {
     if (!burnTime) {
       this.entering = false
       this.spool = 0
+      this.stopCue('emberCue')
       for (const bus of [this.drive, this.pad]) bus.gain.setTargetAtTime(1, now, 0.16)
       for (const bus of [this.buffet, this.hiss, this.impact]) bus.gain.setTargetAtTime(0, now, 0.02)
       return
     }
     this.entering = true
+    if (burnTime>=EMBERS) this.playCue('emberCue',this.emberBuffer,burnTime-EMBERS)
     const flow = heat * (1 - breakup)
+    const wake = breakup*Math.min(1,Math.max(0,(6.92-burnTime)/1.22))
     const pulse = 0.84 + 0.11 * Math.sin(17 * burnTime) + 0.05 * Math.sin(39 * burnTime)
     const shock = burnTime < 4.5 ? 0 : Math.exp(-3.8 * (burnTime - 4.5))
     this.drive.gain.setTargetAtTime((1 - 0.85 * heat) * (1 - breakup), now, 0.08)
     this.pad.gain.setTargetAtTime((1 - 0.55 * heat) * (1 - breakup), now, 0.15)
-    this.buffet.gain.setTargetAtTime(1.2 * flow * pulse + 0.38 * shock, now, 0.02)
-    this.rush.frequency.setTargetAtTime(620 + 1660 * flow * pulse, now, 0.045)
-    this.hiss.gain.setTargetAtTime(0.31 * flow ** 2 * pulse + 0.26 * shock, now, 0.012)
+    this.buffet.gain.setTargetAtTime(1.2 * flow * pulse + 0.38 * shock + .21*wake, now, 0.02)
+    this.rush.frequency.setTargetAtTime(620 + 1660 * flow * pulse + 970*wake, now, 0.045)
+    this.hiss.gain.setTargetAtTime(0.31 * flow ** 2 * pulse + 0.26 * shock + .11*wake*pulse, now, 0.012)
     this.thump.frequency.setTargetAtTime(burnTime < 4.5 ? 122 : 37 + 85 * shock ** 2, now, 0.015)
     this.impact.gain.setTargetAtTime(0.15 * shock, now, 0.01)
   }

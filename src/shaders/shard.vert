@@ -1,4 +1,4 @@
-uniform float elapsed, motion;
+uniform float elapsed;
 varying vec3 vView;
 varying vec3 vMetal;
 varying float vCoal, vHeat;
@@ -12,9 +12,9 @@ void main() {
     }
     float t = age*motion;
     vec3 seed = fract(vec3(.75488,.56984,.38197)*(float(gl_InstanceID)+.5));
-    vCoal = step(.57,seed.z);
+    vCoal = step(impulse.w<.81 ? .32 : .57,seed.z);
     float size = mix(.02+.084*seed.x*seed.x,.009+.028*seed.x,vCoal);
-    size *= smoothstep(0.,.045,age)*(1.-smoothstep(.63,1.,life));
+    size *= smoothstep(0.,.035,age)*(1.-smoothstep(.43,1.,life));
 
     // Curl the torn metal about a ridge, retaining thickness at the cut.
     vec3 p = position;
@@ -22,7 +22,7 @@ void main() {
     p.y *= mix(.08+.7*seed.z,.71,vCoal);
     p.z = p.z*mix(.035+.07*seed.y,.48,vCoal) + (seed.y-.5)*.86*p.x*p.x + .34*p.x*p.y;
     vMetal = p;
-    vHeat = (.74+.26*seed.z)*(1.-smoothstep(.22,1.,life));
+    vHeat = (1.07+.25*seed.z)*(1.-smoothstep(.18,1.,life));
 
     // Align a fresh piece with the hull, then tumble about its own axis.
     vec3 outward = normalize(vec3(launch.xy,launch.z*.21));

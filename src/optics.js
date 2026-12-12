@@ -5,7 +5,7 @@ import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 import vertexShader from './shaders/screen.vert?raw'
 import down from './shaders/down.frag?raw'
 import finish from './shaders/finish.frag?raw'
-import { ENTRY_DURATION } from './flight.js'
+import { BURNOUT, ENTRY_DURATION } from './flight.js'
 
 function material(fragmentShader,values) {
   const uniforms = {}
@@ -36,7 +36,7 @@ export class Optics {
     const {heat,blackout} = this.finish.uniforms
     heat.value = flight.heat*(1-flight.breakup)
     blackout.value = flight.entering ?
-      MathUtils.smoothstep(flight.burnTime,ENTRY_DURATION-.66,ENTRY_DURATION-.06) :
+      MathUtils.smoothstep(flight.burnTime,BURNOUT,ENTRY_DURATION-.04) :
       Math.max(0,blackout.value-1.8*dt)
   }
 
