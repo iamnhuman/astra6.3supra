@@ -55,7 +55,7 @@ function projectedCar({body,rig,u},aspect) {
   const origin=project(0)
   const forward=project(-2).sub(origin)
   const inward=planet.sub(origin)
-  return {radius:inward.length(), alignment:forward.normalize().dot(inward.normalize())}
+  return {origin,radius:inward.length(), alignment:forward.normalize().dot(inward.normalize())}
 }
 
 // The limb of the unit sphere is the circle where the surface normal is
@@ -199,6 +199,57 @@ test('at an intermediate wheel zoom the car faces Earth and its distance changes
   assert.ok(flight.altitude<425)
 })
 
+for (const zoom of [930,10000]) {
+  test('the car flies over a stable Earth and stops under braking at zoom '+zoom, {skip}, async t=>{
+    const view=await setup(t)
+    const {flight,rig,update,u,surfaceHit}=view
+    for (const aspect of [390/844,16/9]) {
+      flight.reset()
+      rig.select(0,true)
+      rig.dolly(zoom)
+      update(2,aspect)
+      const aim=new Vector2(.15,-.26)
+      function groundPoint() {
+        const hit=new Vector3()
+        assert.ok(surfaceHit(aim,u,hit))
+        return hit.applyMatrix3(u.earthBasis.value)
+      }
+      const ground=groundPoint(), sun=u.sun.value.clone()
+      const advance=(seconds,controls)=>{
+        for(let i=0;i<seconds*60;i++) {
+          flight.update(1/60,controls)
+          update(1/60,aspect)
+          assert.ok(ground.distanceTo(groundPoint())<1e-8,'terrain remains under the cursor')
+          assert.ok(sun.distanceTo(u.sun.value)<1e-8,'the terminator stays put')
+        }
+        return projectedCar(view,aspect).origin
+      }
+      const start=projectedCar(view,aspect).origin
+      const coast=advance(2)
+      const fast=advance(2,{boost:true})
+      assert.ok(start.distanceTo(coast)>.035,'cruising should be visible')
+      assert.ok(coast.distanceTo(fast)>2*start.distanceTo(coast),'boost increases map motion')
+      const right=advance(1,{turn:1})
+      const left=advance(1,{turn:-1})
+      assert.ok(fast.cross(right)>.08*fast.length(),'turning right changes the projected position')
+      assert.ok(right.cross(left)<-.05*right.length(),'turning left reverses the turn')
+      advance(2,{pitch:-1})
+      const stopped=advance(6,{throttle:-1})
+      assert.ok(flight.speed<1e-6)
+      const idle=advance(2)
+      assert.ok(stopped.distanceTo(idle)<1e-7,'no motion from a timer at rest')
+      assert.ok(flight.distance>50 && flight.worldRotation.angleTo(rig.mapFrame)>.001)
+      rig.drag(200,0)
+      update(2,aspect)
+      assert.ok(ground.distanceTo(groundPoint())>.01,'manual inspection still rotates the globe')
+      rig.dolly(-10000)
+      update(2,aspect)
+      assert.equal(rig.mapLock,0)
+      assert.equal(u.heightKm.value,flight.altitude)
+    }
+  })
+}
+
 test('cockpit zoom stays local and the overview button switches to an exterior camera', {skip}, async t=>{
   const view=await setup(t)
   const {rig,flight,update,u}=view
@@ -211,6 +262,25 @@ test('cockpit zoom stays local and the overview button switches to an exterior c
   update(2,390/844)
   assert.ok(!rig.cockpit && rig.overview)
   checkGlobe(view,390/844)
+})
+
+test('an intermediate zoom crosses repeated full turns without flipping either camera', {skip}, async t=>{
+  const view=await setup(t)
+  const {flight,rig,update}=view
+  rig.dolly(690)
+  update(2,16/9)
+  assert.ok(rig.mapLock>0 && rig.mapLock<1)
+  for (let i=0;i<600;i++) {
+    const sky=rig.sky.clone(), pose=rig.camera.quaternion.clone()
+    rig.drag(4,0)
+    flight.update(1/60,{turn:1})
+    update(1/60,16/9)
+    assert.ok(rig.sky.angleTo(sky)<.1 && rig.camera.quaternion.angleTo(pose)<.1)
+  }
+  rig.dolly(-10000)
+  update(2,16/9)
+  assert.equal(rig.mapLock,0)
+  assert.equal(rig.globe,0)
 })
 
 test('instant reset restores the original orbit and projection after a globe view', {skip}, async t=>{

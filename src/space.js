@@ -16,7 +16,7 @@ const { degToRad } = MathUtils
 const Y = new Vector3(0,1,0)
 const zenith = new Vector3(), forward = new Vector3(), east = new Vector3(), north = new Vector3()
 const m = new Matrix4()
-const q = new Quaternion()
+const q = new Quaternion(), mapOrbit = new Quaternion()
 const V = value => ({ value })
 const textures = {
   daylight: ['day.jpg','day-4k.webp',true],
@@ -163,12 +163,17 @@ export class Space {
     this.regions.update(dt)
     this.weather.update(dt)
     const u = this.uniforms
-    const inv = q.copy(flight.worldRotation).invert()
+    // On the overview, draw all celestial objects and surface hits in the
+    // same frame captured on zoom-in. The instruments still track flight.
+    const lock = rig.mapLock || 0
+    const orbit = lock ? mapOrbit.copy(flight.worldRotation).slerp(rig.mapFrame,lock) : flight.worldRotation
+    const inv = q.copy(orbit).invert()
     u.celestialBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(inv).premultiply(
       m2.makeRotationY(2.28)
     ))
     u.earthBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(inv.premultiply(this.frame)))
     // Resolve true north in the current tangent plane, including after a turn.
+    if (lock) inv.copy(flight.worldRotation).invert().premultiply(this.frame)
     zenith.copy(Y).applyQuaternion(inv)
     forward.set(-Math.sin(flight.yaw),0,-Math.cos(flight.yaw)).applyQuaternion(inv)
     east.crossVectors(Y,zenith).normalize()
@@ -182,18 +187,19 @@ export class Space {
       if (this.location === 0) this.solar.set(-.998,-.025,-.048).normalize()
       this.lunar.set(-.363,-.095,-.927).normalize()
     }
-    u.sun.value.copy(this.solar).applyQuaternion(flight.worldRotation)
-    u.moon.value.copy(this.lunar).applyQuaternion(flight.worldRotation)
+    u.sun.value.copy(this.solar).applyQuaternion(orbit)
+    u.moon.value.copy(this.lunar).applyQuaternion(orbit)
     u.clockTime.value = flight.time
     const vf = rig.cockpit ? Math.tan(degToRad(rig.camera.fov/2)) :
-      Math.min(.92,.61 + Math.max(0,1.4-aspect)*.27) + flight.boost*.075
+      Math.min(.92,.61 + Math.max(0,1.4-aspect)*.27) + flight.boost*.075*(1-lock)
     u.extent.value.set(vf*aspect,vf)
     // Interpolate the apparent angular radius, not the flight altitude.
     // All Earth rendering, fracture projection and picking use the same eye.
     u.heightKm.value = flight.altitude
     if (rig.globe>0) {
       const radius = 6371
-      const current = Math.asin(radius/(radius+flight.altitude))
+      const altitude = lock ? MathUtils.lerp(flight.altitude,rig.mapAltitude,lock) : flight.altitude
+      const current = Math.asin(radius/(radius+altitude))
       const fit = Math.atan(rig.globeRadius*Math.min(u.extent.value.x,u.extent.value.y))
       const angle = MathUtils.lerp(current,fit,rig.globe)
       u.heightKm.value = radius*(1/Math.sin(angle)-1)

@@ -66,7 +66,7 @@ vec3 space(vec3 ray, float sunAngle) {
 }
 
 // World positions in km. The active route has one 4000 km observation
-// in a fixed tangent frame. Both decks follow the globe, even when banked.
+// in a fixed tangent frame. Both layers follow the globe, even when banked.
 uniform sampler2D weatherRegion, cloudRelief;
 uniform mat3 weatherFrame;
 uniform float weatherMix, reliefMix;
@@ -83,236 +83,221 @@ vec4 field(vec3 km, float period, float footprint) {
     return textureLod(vapor,km/period,lod);
 }
 
-// Convert relative brightness to vertical optical thickness. The GIBS
-// channels are display stretches, so this is an artistic transfer curve.
-float thickness(float x) {
-    float q = clamp((x-.066)*1.085,0.,1.);
-    float q2 = q*q;
-    return q2*(1.23+2.8*q2*q);
-}
-
-struct Footprint {
-    vec2 dx;
-    vec2 dy;
-    float blend;
-    vec2 globalDepth;
-    float texels;
-    float frozen;
+// All positions are Earth-fixed in kilometres. The satellite composites
+// describe weather systems, never the opacity of an individual sample.
+const float BASE_KM = .82;
+const float DEPTH_KM = 5.8;
+struct Weather {
+    float region;
+    float lod;
+    float atlasLod;
+    float width;
+    vec3 up;
+    vec3 wind;
+    vec3 curl;
+    float convection;
+    float variation;
 };
 
-// Add a soft, isotropic filter to the projected pixel in the cloud plane.
-// Just multiplying the pixel gradients leaves magnified texels unchanged.
-// Factor J*transpose(J) + r²I so grazing views retain their long filter axis.
-void softenClouds(inout Footprint fp) {
-    vec2 u = vec2(fp.dx.x,fp.dy.x)*WEATHER_SPAN;
-    vec2 v = vec2(fp.dx.y,fp.dy.y)*WEATHER_SPAN;
-    float r = max(1.8,1.32*WEATHER_SPAN/fp.texels);
-    float x = sqrt(dot(u,u)+r*r);
-    float y = dot(u,v)/x;
-    fp.dx = vec2(x,y)/WEATHER_SPAN;
-    fp.dy = vec2(0.,sqrt(max(r*r,dot(v,v)+r*r-y*y)))/WEATHER_SPAN;
-}
-
-// VIIRS M11/I2/I1 is stored as a JPEG composite. Chrominance is much
-// coarser than luminance. Use it only to classify broad weather systems.
-float iceFraction(vec2 km, Footprint fp) {
-    if (fp.blend<=0.) return 0.;
-    float span = max(length(fp.dx),length(fp.dy))*fp.texels;
-    vec3 bands = textureLod(weatherRegion,.5+km/WEATHER_SPAN,log2(max(8.,span))).rgb;
-    float broad = dot(bands.gb,vec2(.37,.63));
-    float deficit = broad-bands.r;
-    float iceCap = .82*smoothstep(.085,.255,deficit);
-    float veil = .48*smoothstep(.043,.17,deficit)*(1.-smoothstep(.22,.54,broad));
-    return min(.93,iceCap+veil);
-}
-
-vec2 decks(vec2 km, Footprint fp, float blur) {
-    if (fp.blend<=0.) return fp.globalDepth;
-    vec2 uv = .5+km/WEATHER_SPAN;
-    vec3 bands = textureGrad(weatherRegion,uv,fp.dx*blur,fp.dy*blur).rgb;
-    float luma = dot(bands,vec3(.299,.587,.114));
-    vec2 depth = vec2(1.-fp.frozen,fp.frozen)*thickness(luma*1.025+.009);
-    return mix(fp.globalDepth,depth,fp.blend);
-}
-
-// Sample the measured small-scale residual at two points along the sunlight.
-// A positive height difference exposes the sunward slope, a negative one
-// shades the lee side. Filtering follows the camera's footprint on the deck.
-vec2 reliefBand(vec2 p, vec2 toSun, mat2 basis, Footprint fp) {
-    vec2 uv = basis*p;
-    vec2 dx = basis*(fp.dx*WEATHER_SPAN);
-    vec2 dy = basis*(fp.dy*WEATHER_SPAN);
-    float crest = textureGrad(cloudRelief,uv,dx,dy).r;
-    float ahead = textureGrad(cloudRelief,uv+basis*toSun,dx,dy).r;
-    return vec2(crest-.5,crest-ahead);
-}
-
-// Broad weather determines where cloud exists. This relief modulates the
-// density and illumination of the tops, including in otherwise white areas.
-vec2 reliefAt(inout vec2 p, vec2 sunSlope, Footprint fp, float pixel, bool iceDeck) {
-    float fade = reliefMix*(1.-smoothstep(1.4,5.,pixel));
-    if (fade<=.0 || probe) return vec2(0.);
-    vec3 wind = vec3(p,iceDeck ? 19. : 3.);
-    vec3 stream = field(wind,73.,pixel).rgb-.5;
-    vec3 curl = field(wind.yzx+3.4*stream,17.6,pixel).rgb-.5;
-    // Continuous horizontal shear breaks up straight scan lines without
-    // scattering the whole bank, and advects with its parent layer.
-    p += fade*(1.26*stream.xy+.28*curl.yz);
-    vec2 pos = p+stream.yz*2.6+curl.zx*.36;
-    vec2 lightStep = sunSlope/max(1.,length(sunSlope))*clamp(1.1*pixel,.39,1.68);
-    mat2 flow = iceDeck ? mat2(.54,-.16,.13,1.09) : mat2(.86,.51,-.51,.86);
-    // Keep the billows, but avoid adding a layer of bright subpixel flecks.
-    vec2 detail = reliefBand(pos,lightStep,flow/338.,fp);
-    detail += .4*reliefBand(pos,lightStep*.76,mat2(.47,-.88,.88,.47)*flow/134.,fp);
-    return clamp(detail,vec2(-.52,-.45),vec2(.52,.45))*(.60*fade);
-}
-
-// Elsewhere use the global observed weather at its own resolution. Distort
-// only the edges, preserving clear ocean and the direction of the fronts.
-vec2 globalDecks(vec3 pos, float pixel) {
-    vec4 wind = field(pos+clockTime*vec3(.014,0.,.003),318.,pixel);
-    vec3 flow = pos+13.*(wind.brg-.5);
-    vec2 uv = sphereUv(normalize(flow));
-    uv.x += cloudPhase+clockTime*.00000049;
-    uv.y = clamp(uv.y,.002,.998);
-    float lod = log2(max(1.,pixel*float(textureSize(clouds,0).x)/(PI2*EARTH)));
-    float map = textureLod(clouds,uv,lod+.43).r;
-    vec4 curl = field(flow.zxy*vec3(.71,1.35,1.),71.,pixel);
-    float edge = map*(1.-map);
-    float cover = map+edge*(.71+.65*(wind.g-.5)+.46*(curl.b-.5));
-    float high = .56*smoothstep(.34,.82,wind.r);
-    return thickness(cover)*vec2(1.-high,high);
-}
-
-// Integrate the optical depth between the surface and the sun. The same
-// samples drive the on-water shadow, including gaps in a broken cloud deck.
-float cloudShadow(vec2 ground, vec2 sunSlope, vec2 wind, Footprint fp, float noon, bool fine) {
-    if (noon<=0. || probe) return 0.;
-    vec2 middle = ground+2.05*sunSlope+wind;
-    fp.frozen = iceFraction(middle,fp);
-    float low;
-    if (fine) {
-        low = .58*decks(middle-.61*sunSlope,fp,1.47).x
-             +.42*decks(middle+.69*sunSlope,fp,1.68).x;
-    } else {
-        low = decks(middle,fp,1.75).x;
+vec3 bandsAt(vec3 p, Weather w, float extra) {
+    vec3 bands = vec3(0.);
+    if (w.region < 1.) {
+        vec3 n = normalize(p*weatherFrame);
+        vec2 uv = sphereUv(n);
+        uv.x += cloudPhase;
+        float lat = max(.15,length(n.xz));
+        float lod = w.atlasLod-.45*log2(lat)+extra;
+        float f = textureLod(clouds,uv,lod).r;
+        // Match the reflectance range of the local weather, preserving ocean gaps.
+        bands = vec3(f*(1.42-.47*f));
     }
-    vec2 crown = ground+9.2*sunSlope+wind*2.34;
-    fp.frozen = iceFraction(crown,fp);
-    float high = decks(crown,fp,2.1).y;
-    return (1.-exp(-(low+.72*high)/max(.26,noon)))*smoothstep(0.,.19,noon);
+    if (w.region > 0.) {
+        vec2 uv = .5+p.xy/WEATHER_SPAN;
+        vec3 measured = textureLod(weatherRegion,uv,w.lod+extra).rgb;
+        bands = mix(bands,measured,w.region);
+    }
+    return bands;
+}
+
+float bulk(vec3 bands) {
+    return dot(bands,vec3(.28,.46,.26));
+}
+
+void circulation(inout Weather w, vec3 point) {
+    vec3 eddy = field(point.zxy,487.,w.width).rgb-.5;
+    w.curl = 32.*eddy;
+    w.convection = smoothstep(-.22,.28,eddy.r-.44*eddy.g);
+    w.variation = .31*eddy.b;
+}
+
+// Rounded, irregular convection cells. The horizontal scale of a cell
+// is 8–14 km, independent of the 2K/4K map and display resolution.
+// Sample a different cross section at every height; the upper surface
+// retreats into isolated towers and the base stays relatively level.
+float cloudMass(vec3 p, float z, Weather w, bool detail) {
+    if (z>=1.06) return 0.;
+    float bank = bulk(bandsAt(p,w,0.));
+    if (bank<.095) return 0.;
+    vec3 q = p+w.curl+w.up*(z*12.6);
+    // Sample across the axes of the lattice. A second, much broader
+    // velocity field bends and stretches the cells along each front.
+    const vec3 normal = normalize(vec3(.36,.79,.49));
+    q -= normal*(2.*dot(normal,q));
+    vec4 cells = field(q,157.,w.width)-.5;
+    float billow = mix(.16,.67,w.convection)*cells.a+.28*cells.r+.12*cells.b;
+    float humidity = smoothstep(.145,.85,bank+.16*cells.g);
+    float top = -.105+(.69+.19*w.convection)*humidity+billow+w.variation;
+    if (detail) {
+        vec3 warp = q.zxy+9.3*cells.rgb;
+        vec4 lobes = field(warp,53.7,w.width)-.5;
+        top += (.11+.21*w.convection)*lobes.a+.15*lobes.b;
+    }
+    float edge = .155+.024*w.width;
+    float floorFade = smoothstep(.0,.18,z+.07*cells.r);
+    return smoothstep(-edge,edge,top-z)*floorFade*smoothstep(.115,.66,bank);
+}
+
+// The far view resolves weather fronts but no individual towers. Shade
+// their relief in geographic coordinates, including across the date line.
+vec4 distantCloud(vec3 p, vec3 land, vec3 tangent, Weather w, float noon,
+                  float slant, vec3 ambient, vec3 direct, out float shade) {
+    float span = max(14.,w.width*1.45);
+    // Give distant weather its own lighting. The displaced sample and
+    // the slope estimate must see the same geographic front.
+    vec3 point = p+w.curl*.24;
+    vec3 front = bandsAt(point,w,0.);
+    float centre = bulk(front);
+    float mass = smoothstep(.072,.86,centre);
+    float alpha = 1.-exp(-slant*mass*(.67+2.32*mass));
+    float ahead = bulk(bandsAt(point+span*tangent,w,.16));
+    float behind = bulk(bandsAt(point-span*tangent,w,.16));
+    float rise = clamp(.79*(behind-ahead)+.24*(centre-ahead),-.46,.46);
+    float penumbra = bulk(bandsAt(land+w.curl*.24+tangent*(3.2/max(.1,noon)),w,.29));
+    shade = smoothstep(.12,.73,penumbra)*smoothstep(.0,.22,noon);
+    float sunlit = .66+.30*mass+.64*rise;
+    float veil = .85+.15*smoothstep(.0,.18,noon);
+    return vec4((ambient+direct*sunlit)*alpha*veil,alpha);
 }
 
 vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
                 float inner, float pixel, bool fine, out float shadow) {
-    vec3 ground = weatherFrame*local*EARTH;
-    vec3 axis = ground/EARTH;
+    Weather w;
+    w.up = weatherFrame*local;
+    vec3 ground = w.up*EARTH;
+    vec3 sunDir = weatherFrame*light;
+    vec3 tangent = sunDir-noon*w.up;
     vec3 dir = weatherFrame*(earthBasis*ray);
-    vec3 sunlight = weatherFrame*light;
-    float mu = clamp(-dot(dir,axis),.0,1.);
-    vec2 sunSlope = (sunlight-noon*axis).xy/max(.092,noon);
-    vec2 wind = vec2(-.014,.004)*clockTime;
-    // Separate spherical intersections keep high cirrus well above the
-    // cumulus deck even close to the limb. Pin them to departing fragments.
+    float mu = clamp(-dot(dir,w.up),.0,1.);
     vec3 low = ground, high = ground;
     if (splitTime<0.) {
-        low = weatherFrame*cloudPoint(ray,h,inner,2.05);
-        high = weatherFrame*cloudPoint(ray,h,inner,9.2);
+        low = weatherFrame*cloudPoint(ray,h,inner,BASE_KM);
+        high = weatherFrame*cloudPoint(ray,h,inner,BASE_KM+DEPTH_KM);
     }
-    vec2 viewSlope = splitTime<0. ? (high.xy-low.xy)/7.15 : vec2(0.);
-    vec2 uv = (low.xy+wind)/WEATHER_SPAN;
-    Footprint fp;
-    fp.dx = dFdx(uv);
-    fp.dy = dFdy(uv);
-    fp.texels = max(1.,float(textureSize(weatherRegion,0).x));
-    fp.frozen = 0.;
-    // Fade the complete light path before any lookup can sample a clamped
-    // edge. The far hemisphere has the same XY projection, so gate on Z.
-    float edge = max(length(low.xy+wind),length(high.xy+2.34*wind));
-    edge = max(edge,length(ground.xy+9.2*sunSlope+2.34*wind));
-    fp.blend = weatherMix*step(.84,axis.z)*(1.-smoothstep(1460.,1980.,edge))
-        *(1.-smoothstep(1800.,5000.,heightKm));
-    fp.globalDepth = vec2(0.);
-    if (fp.blend<1.) fp.globalDepth = globalDecks(transpose(weatherFrame)*low,pixel);
-    // Relief is a separate, higher-resolution field. Filter it at the
-    // original pixel scale and soften the measured density and shadows.
-    Footprint reliefSamples = fp;
-    if (fp.blend>0.) softenClouds(fp);
-    Footprint floorSamples = fp;
-    if (fp.blend<1. && noon>0. && !probe) {
-        vec3 toSun = local*EARTH+light*(3.4/max(.09,noon));
-        floorSamples.globalDepth = globalDecks(toSun,pixel);
-    }
-    shadow = cloudShadow(ground.xy,sunSlope,wind,floorSamples,noon,fine);
+    // Use both shell intersections. Field coordinates move continuously
+    // across a banked horizon instead of sliding with the screen.
+    vec3 span = high-low;
+    float slant = inversesqrt(max(.17,mu));
+    w.wind = vec3(-.014,.004,.002)*clockTime;
+    float edge = max(length(low.xy+w.wind.xy),length(high.xy+w.wind.xy));
+    w.region = weatherMix*step(.84,w.up.z)*(1.-smoothstep(1460.,1850.,edge))
+        *(1.-smoothstep(1700.,3800.,heightKm));
+    w.width = max(.08,pixel);
+    float texels = max(1.,float(textureSize(weatherRegion,0).x));
+    w.lod = log2(max(8.6,pixel*1.13)*texels/WEATHER_SPAN);
+    w.atlasLod = log2(max(1.,pixel*float(textureSize(clouds,0).x)/(PI2*EARTH)))+.15;
+    vec3 land = ground+w.wind;
+    vec3 bank = low+.38*span+w.wind;
+    circulation(w,bank);
 
     float elevation = sqrt(clamp(noon+.025,0.,1.));
-    vec3 ambient = mix(vec3(.073,.106,.179),vec3(.295,.406,.572),elevation);
-    vec3 direct = mix(vec3(1.18,.39,.14),vec3(1.11,1.09,1.04),smoothstep(.015,.355,noon));
-    direct *= .23+1.05*elevation;
-    // Broad forward phase with a restrained silver lining at low sun.
-    float cosine = clamp(dot(dir,sunlight),-1.,1.);
+    vec3 ambient = mix(vec3(.06,.089,.162),vec3(.30,.398,.52),elevation);
+    float sunset = 1.-smoothstep(.0,.265,noon);
+    vec3 direct = mix(vec3(1.07,1.06,1.04),vec3(1.18,.57,.29),sunset);
+    direct *= .16+1.02*elevation;
+    float cosine = clamp(dot(dir,sunDir),-1.,1.);
     float phase = inversesqrt(1.36-1.2*cosine);
-    float forward = .064*phase*phase*phase;
-    float slant = inversesqrt(max(.2,mu));
-    float transmission = 1.;
-    vec3 radiance = vec3(0.);
-
-    // High, thin ice filaments and the sunlit crowns of deeper systems.
-    // Clear pixels have exactly zero opacity, including in the gaps below.
-    vec2 crest = high.xy+2.34*wind;
-    fp.frozen = iceFraction(crest,fp);
-    vec2 filaments = vec2(0.);
-    if (fp.frozen>0. || fp.globalDepth.y>0.) filaments = reliefAt(crest,sunSlope,reliefSamples,pixel,true);
-    float upper = decks(crest,fp,1.24).y*(1.+.84*filaments.x);
-    float upperOpacity = 1.-exp(-slant*upper);
-    float iceSun = .91;
-    if (fine && upper>.01 && noon>0.) {
-        float sunward = decks(crest+.88*sunSlope,fp,1.35).y;
-        float relief = (upper-sunward)/(1.+upper+sunward);
-        iceSun = .76+.22*exp(-.41*sunward)+.38*relief;
+    float forward = .058*phase*phase*phase;
+    float farView = max(smoothstep(3.1,8.,pixel),1.-smoothstep(.10,.34,mu));
+    farView = max(farView,smoothstep(1350.,4200.,heightKm));
+    if (probe || noon<-.13) farView = 1.;
+    vec4 farColor = vec4(0.);
+    float farShadow = 0.;
+    if (farView>0.) {
+        farColor = distantCloud(bank,land,tangent,w,noon,slant,ambient,direct,farShadow);
+        if (farView>=1.) {
+            shadow = farShadow;
+            return farColor;
+        }
     }
-    vec3 iceLight = ambient*.93 + direct*(iceSun+.38*forward)*exp2(.72*filaments.y);
-    radiance += iceLight*upperOpacity;
-    transmission -= upperOpacity;
+    // A small amount of measured substructure breaks up the veil at
+    // the edges. Do not project the same detail onto the ground shadow.
+    float weatherDetail = bulk(bandsAt(bank,w,-1.6))-bulk(bandsAt(bank,w,.4));
 
-    vec2 bank = low.xy+wind;
-    vec2 above = low.xy+7.15*sunSlope+2.34*wind;
-    fp.frozen = iceFraction(above,fp);
-    float cap = decks(above,fp,1.6).y;
-    float topLight = exp(-.52*cap/max(.24,noon));
-    fp.frozen = iceFraction(bank,fp);
-    vec2 summit = reliefAt(bank,sunSlope,reliefSamples,pixel,false);
-    float slopeLight = exp2(.94*summit.y+.15*summit.x);
-    int steps = fine ? 4 : 2;
-    if (probe || pixel>28. || noon<-.1) steps = 1;
-    float ds = 1./float(steps);
-    // A sloping view traverses different cloud columns. Integrating several
-    // slices gives shallow stratus a flat base and deeper cumulus a lit rim.
-    for (int i=0; i<4; i++) {
-        if (i>=steps || transmission<.012) break;
-        float z = 1.-(float(i)+.5)*ds;
-        vec2 p = bank + viewSlope*((z-.5)*1.68+.31*summit.x);
-        float column = decks(p,fp,1.).x;
-        if (column<.001) continue;
-        float tower = smoothstep(.18,1.74,column);
-        float profile = 1.+(z-.5)*mix(-1.58,.91,tower);
-        profile *= 1.+summit.x*(1.24-.42*tower);
-        float opacity = 1.-exp(-slant*column*profile*ds);
-        float path = 1.-z;
-        float blocker = decks(p+sunSlope*(.92*path),fp,1.22).x;
-        if (fine) blocker = mix(blocker,decks(p+sunSlope*(1.61*path),fp,1.52).x,.4);
-        // A second, more diffuse scattering term lifts the shaded interior.
-        // Thin edges receive less of this bounced light than dense crowns.
-        float tau = .86*path*blocker/max(noon,.24);
-        float beam = exp(-tau);
-        float diffuse = exp(-.31*tau)*(1.-exp(-1.7*column));
-        float lit = topLight*(.82*beam+.18*diffuse);
-        float silver = max(0.,column-blocker)/(1.+column);
-        vec3 scatter = ambient*(.72+.34*z)+direct*(lit*.89+.29*beam*topLight*forward+.21*silver)*slopeLight;
-        radiance += transmission*opacity*scatter;
+    // High ice is a separate broad veil, stretched by the upper wind.
+    // Only broad spectral differences survive here, never a second copy
+    // of the fine outline of the lower deck.
+    vec3 top = high+.49*span+2.34*w.wind;
+    vec3 iceBands = bandsAt(top,w,1.85);
+    float ice = smoothstep(.07,.35,dot(iceBands.gb,vec2(.45,.55))-iceBands.r);
+    vec3 shear = (top+w.curl*.55).yxz*vec3(.32,1.46,1.04);
+    vec3 filaments = field(shear,173.,pixel).rgb;
+    float veil = ice*(.09+.49*filaments.r+.18*filaments.b)*smoothstep(.12,.62,bulk(iceBands));
+    float transmission = exp(-slant*veil);
+    vec3 radiance = (ambient+direct*(.86+.36*forward))*(1.-transmission);
+
+    // Integrate extinction along two separate paths: the camera ray and
+    // the sun ray reaching the surface. The shadows detach at low sun.
+    float rise = max(noon,.085);
+    vec3 slope = tangent/rise;
+    shadow = 0.;
+    if (noon>0.) {
+        Weather floorSamples = w;
+        circulation(floorSamples,land+3.*slope);
+        float a = cloudMass(land+slope*1.61,.136,floorSamples,false);
+        float b = cloudMass(land+slope*3.12,.397,floorSamples,false);
+        float c = cloudMass(land+slope*4.76,.679,floorSamples,false);
+        float highShade = bulk(bandsAt(ground+9.2*slope+2.34*w.wind,w,1.85));
+        shadow = (1.-exp(-(.78*a+.91*b+.56*c+.14*highShade)/rise))*smoothstep(.0,.21,noon);
+    }
+    // One field supplies the broad eddies, another the small, broken
+    // edges. Filter along the integration step as well as across pixels.
+    int steps = fine ? 10 : 6;
+    float dz = 1./float(steps);
+    w.variation += .24*weatherDetail;
+    w.width = max(pixel,length(span)*dz*.69);
+    float path = dz*DEPTH_KM/max(.32,mu);
+    float detailFade = reliefMix*(1.-smoothstep(.54,2.9,pixel));
+    float grain = 0.;
+    if (detailFade>0.) {
+        vec2 uv = mat2(.83,-.56,.56,.83)*bank.xy/368.;
+        float lod = log2(max(1.,pixel*(1024./368.)));
+        grain = (textureLod(cloudRelief,uv,lod).r-.5)*detailFade;
+    }
+    for (int i=0;i<10;i++) {
+        if (i>=steps || transmission<.014) break;
+        float z = 1.-(float(i)+.5)*dz;
+        vec3 p = low+span*z+w.wind;
+        float density = cloudMass(p,z,w,true);
+        if (density<.001) continue;
+        float optical = density*path*(.83+.39*grain);
+        float opacity = 1.-exp(-optical);
+
+        // Trace actual neighbouring air toward the sun. A taller bank
+        // occludes a lower one even when they have identical albedo.
+        float nearD = cloudMass(p+tangent*1.58,z+rise*(1.58/DEPTH_KM),w,fine);
+        float farD = cloudMass(p+tangent*4.92,z+rise*(4.92/DEPTH_KM),w,false);
+        float depth = 1.56*nearD+2.48*farD+.21*density+.29*veil;
+        float beam = exp(-depth);
+        float diffusion = exp(-.32*depth);
+        float bounced = .18*diffusion*(1.-exp(-3.4*density));
+        float sunlight = beam*(.94+.41*forward)+bounced;
+        vec3 sky = ambient*(.44+.64*z+.18*diffusion);
+        vec3 source = sky+direct*sunlight*(1.+.23*grain);
+        radiance += transmission*opacity*source;
         transmission *= 1.-opacity;
     }
-    return vec4(radiance,1.-transmission);
+    shadow = mix(shadow,farShadow,farView);
+    return mix(vec4(radiance,1.-transmission),farColor,farView);
 }
 
 // Scars live in geographic coordinates on both the planet and its fragments.
@@ -456,7 +441,7 @@ vec3 planetAt(vec3 n, vec3 ray, float h, float inner, float sunAngle) {
 
     float shadow;
     vec4 skyClouds = cloudLight(local,ray,earthBasis*light,noon,h,inner,pixel,detail,shadow);
-    surface *= 1.-vec3(.43,.36,.27)*shadow;
+    surface *= 1.-vec3(.58,.48,.33)*shadow;
     surface = surface*(1.-skyClouds.a)+skyClouds.rgb;
     vec3 lights = cities(city,uv,weight.y,water);
     vec3 dark = albedo*vec3(.018,.048,.10) + skyClouds.a*vec3(.008,.016,.033);
