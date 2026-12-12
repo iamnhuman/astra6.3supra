@@ -2,6 +2,7 @@ import {
   BoxGeometry, LinearFilter, MathUtils,
   Mesh, MeshStandardMaterial, PlaneGeometry, Vector3,
 } from 'three'
+import { refinePaintGeometry } from './paint-geometry.js'
 import { circle, decal, rotor, sidewall, wheelUV } from './wheel-detail.js'
 
 // The GLB stores the two axle pivots in metres. Tyres, machined spokes, hubs
@@ -95,6 +96,7 @@ export function buildA90(model) {
   model.traverse(mesh => {
     if (!mesh.isMesh) return
     const mat = mesh.material
+    if (mat.name==='A90Paint') refinePaintGeometry(mesh)
     mesh.castShadow = mesh.receiveShadow = !mat.transparent
     if (mat.transparent) {
       mat.depthWrite = false
@@ -153,11 +155,7 @@ export function buildA90(model) {
   let turn = 0
   return {
     root: model, lamps, exhaust, seat: [.41, .40, .38],
-    paint(hex, metal, rough) {
-      paintwork.color.setHex(hex)
-      paintwork.metalness = metal
-      paintwork.roughness = rough
-    },
+    paintwork,
     update(dt, flight, controls, rig) {
       if (!rig.reduced) {
         front.rotation.x += dt * .29 * flight.speed

@@ -108,11 +108,11 @@ export class Battle {
   // Store a shot in the fixed world frame. The car can travel several
   // metres between launch and contact, even at the local encounter scale.
   satellitePoint(satellites,camera,shooting,held,dt) {
-    if (!this.armed || !satellites) {
+    if (!this.armed || !satellites || satellites.enabled===false) {
       this.contact = null
       return null
     }
-    if (!shooting) this.contact = null
+    if (!shooting || this.contact?.generation!==satellites.generation) this.contact = null
     const previous = this.contact
     if (!previous || (previous.struck && held && this.duration>=previous.until)) {
       const hit = satellites.pick(this.target,camera)
@@ -124,7 +124,7 @@ export class Battle {
       this.anchor.copy(hit.point)
       if (satellites.toWorld) satellites.toWorld(this.anchor)
       else if (satellites.origin) this.anchor.add(satellites.origin)
-      this.contact = {site:hit.site,point:this.local,struck:false}
+      this.contact = {site:hit.site,point:this.local,generation:hit.generation,struck:false}
     }
     const contact = this.contact
     this.local.copy(this.anchor)

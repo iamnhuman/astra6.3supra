@@ -17,7 +17,9 @@ vec3 film(vec3 color) {
     float y = peak < k ? peak : 1. - (1.-k)*(1.-k)/(peak-2.*k+1.);
     vec3 mapped = x*y/max(.00001,peak);
     float redLed = smoothstep(.93,.988,(x.r-max(x.g,x.b))/max(.00001,peak));
-    return mix(mapped,vec3(y),(.49-.395*redLed)*(1.-exp(-.195*(peak-y))));
+    float saturation = 1.-min(min(x.r,x.g),x.b)/max(.00001,peak);
+    float bleach = mix(.45,.15,smoothstep(.29,.93,saturation));
+    return mix(mapped,vec3(y),mix(bleach,.095,redLed)*(1.-exp(-.195*(peak-y))));
 }
 
 void main(){

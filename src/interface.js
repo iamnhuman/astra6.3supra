@@ -63,11 +63,14 @@ export class Interface {
       closeCameras()
       if(!this.hidden) this.message(rig.overview ? 'Вся Земля' : shots[rig.index].name)
     }
-    addButton(menu,'Вся Земля',globe).setAttribute('aria-keyshortcuts','Z')
+    const zoomButton = addButton(menu,'Вся Земля',globe)
+    zoomButton.setAttribute('aria-keyshortcuts','Z')
     mark(menu,0)
     $('#camera').onclick=()=>{
       menu.hidden=!menu.hidden
-      mark(menu,rig.overview ? shots.length : rig.index)
+      mark(menu,rig.index)
+      zoomButton.textContent=rig.overview ? 'Вернуть масштаб' : 'Вся Земля'
+      zoomButton.removeAttribute('aria-pressed')
       $('#camera').setAttribute('aria-expanded',String(!menu.hidden))
     }
     document.addEventListener('pointerdown',event=>{
@@ -75,12 +78,28 @@ export class Interface {
       if(this.hidden) this.reveal()
     })
     document.addEventListener('pointermove',()=>{if(this.hidden) this.reveal()})
-    const sound = async ()=>{
-      const want = !this.audio.enabled
-      const enabled = await this.audio.setEnabled(want)
+    const syncSound = ()=>{
+      const enabled = this.audio.enabled
       icon($('#sound'),enabled?'volume':'mute',enabled?'Выключить звук':'Включить звук')
       $('#sound').setAttribute('aria-pressed',String(enabled))
-      if(want&&!enabled) this.message('Звук недоступен')
+    }
+    this.startSound = ()=>{
+      this.audio.start()
+      syncSound()
+    }
+    const unlock = event=>{
+      if (!this.ready || !this.audio.enabled || event.repeat || event.code==='KeyM' ||
+        event.target?.closest?.('#sound') || this.audio.ctx?.state==='running') return
+      this.startSound()
+    }
+    for (const type of ['pointerdown','touchend','keydown']) {
+      window.addEventListener(type,unlock,{capture:true,passive:true})
+    }
+    const sound = ()=>{
+      const want = !this.audio.enabled
+      this.audio.setEnabled(want)
+      syncSound()
+      if(want&&!this.audio.enabled) this.message('Звук недоступен')
     }
     const full = async ()=>{
       try {
@@ -97,6 +116,17 @@ export class Interface {
     $('#full').hidden = !document.fullscreenEnabled
     $('#full').onclick = full
     $('#sound').onclick = sound
+    const stations = $('#satellites')
+    stations.onclick = ()=>{
+      closeCameras()
+      satellites.setEnabled(!satellites.enabled)
+      const enabled=satellites.enabled
+      stations.setAttribute('aria-pressed',String(enabled))
+      stations.dataset.tip=enabled?'Выключить спутники':'Включить спутники'
+      if (!enabled && battle.contact) battle.cancelPulse()
+      this.message(enabled?'Спутники включены':'Спутники выключены')
+      redraw()
+    }
 
     const models = $('#models')
     const buttons = Array.from(models.children)
@@ -105,7 +135,7 @@ export class Interface {
     const pause = page=>{
       closeCameras()
       $('#dive').hidden=flight.entering
-      $('#intercept').hidden=flight.entering || flight.diving
+      $('#intercept').hidden=!satellites.enabled || flight.entering || flight.diving
       $('#combatMode').hidden=flight.entering || flight.diving
       $('#combatMode span').textContent=battle.armed?'Убрать лазеры':'Установить лазеры'
       for (const button of buttons) button.disabled=flight.entering
@@ -163,6 +193,10 @@ export class Interface {
     $('#reset').onclick=reset
     const intercept = ()=>{
       if (flight.entering || flight.diving) return
+      if (!satellites.enabled) {
+        if (!this.hidden) this.message('Включите спутники на верхней панели')
+        return
+      }
       rig.select(1)
       mark(menu,1)
       const found=satellites.intercept(flight)
@@ -192,9 +226,11 @@ export class Interface {
       closeCameras()
       battle.armed = !battle.armed
       if (battle.armed && !this.hidden) {
-        this.message(matchMedia('(pointer:coarse)').matches
-          ? 'Коснитесь спутника или Земли'
-          : 'Клик по спутнику · Удерживайте ЛКМ на Земле')
+        const touch = matchMedia('(pointer:coarse)').matches
+        const hint = touch ? 'Удерживайте палец на Земле' : 'Удерживайте ЛКМ на Земле'
+        this.message(satellites.enabled
+          ? (touch ? 'Коснитесь спутника или Земли' : 'Клик по спутнику · ' + hint)
+          : hint)
       }
       this.updateBattle()
       redraw()
@@ -218,6 +254,7 @@ export class Interface {
       if (state === previousState) return
       previousState = state
       mode.disabled = flight.entering || flight.diving
+      stations.disabled = mode.disabled
       mode.setAttribute('aria-pressed',String(armed))
       weapon.hidden = reticle.hidden = !armed
       surface.classList.toggle('aiming',armed && !this.hidden)
@@ -350,6 +387,8 @@ export class Interface {
   }
   start() {
     this.ready = true
+    this.audio.setPaused(document.hidden || this.paused)
+    this.startSound()
     $('#hud').hidden=false
     $('#loading').classList.add('fade')
     setTimeout(()=>$('#loading').hidden=true,500)

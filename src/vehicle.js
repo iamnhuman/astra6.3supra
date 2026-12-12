@@ -5,17 +5,19 @@ import {
 } from 'three'
 import vertexShader from './shaders/plume.vert?raw'
 import fragmentShader from './shaders/plume.frag?raw'
+import { lacquer } from './paint.js'
 import { buildA70 } from './a70.js'
 import { finishA80 } from './a80.js'
 import { buildA90 } from './a90.js'
 
+// Name, sRGB swatch, metallic content, base and varnish roughness.
 export const paints = [
-  ['Оранжевый металлик',0xff590e,.41,.225],
-  ['Белый перламутр',0xeaf0f5,.3,.25],
-  ['Титановое серебро',0xafbad1,.82,.205],
-  ['Рубиновый',0xc10816,.40,.24],
-  ['Ультрафиолет',0x702bea,.56,.21],
-  ['Графит',0x23262e,.68,.25],
+  ['Оранжевый металлик',0xf75509,.37,.293,.156],
+  ['Белый перламутр',0xeaf0f5,.26,.32,.148],
+  ['Титановое серебро',0xafbad1,.78,.274,.166],
+  ['Рубиновый',0xc10816,.36,.294,.143],
+  ['Ультрафиолет',0x702bea,.49,.285,.15],
+  ['Графит',0x23262e,.62,.32,.178],
 ]
 
 function texture(size,height,draw) {
@@ -126,11 +128,6 @@ function finish(m) {
     m.emissiveIntensity = led[1]
   }
   if(m.map) m.map.anisotropy = 4
-  if(m.name === 'esta80'){
-    m.clearcoat = 1
-    m.clearcoatRoughness = .089
-    m.ior = 1.53
-  }
   if (m.name === 'esta80_chargespeed_wheel') {
     // The spokes in the original atlas are pure black. Give them an alloy base.
     m.onBeforeCompile = program => {
@@ -159,6 +156,7 @@ export class Vehicle {
       this.fixture.add(this.variant.root)
       this.seat = this.variant.seat
     }
+    this.paintwork = lacquer(this.variant?.paintwork ?? this.materials.get('esta80'))
     this.paint(0)
     this.buildLights()
   }
@@ -191,13 +189,13 @@ export class Vehicle {
     this.runningGear = finishA80(this.fixture,meshes,this.materials)
   }
   paint(index) {
-    const [,hex,metal,rough] = paints[index]
+    const [,hex,metal,rough,coat] = paints[index]
     this.color = index
-    if (this.variant) return this.variant.paint(hex,metal,rough)
-    const paint = this.materials.get('esta80')
+    const paint = this.paintwork
     paint.color.setHex(hex)
     paint.metalness = metal
     paint.roughness = rough
+    paint.clearcoatRoughness = coat
   }
 
   buildLights() {

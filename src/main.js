@@ -198,7 +198,7 @@ async function run() {
       wasPaused=ui.paused
       needsUpdate=false
       step(dt)
-      const streaks = rig.reduced || flight.diving || flight.entering ? 0 : flight.boost*(1-rig.globe)
+      const streaks = rig.reduced || flight.diving || flight.entering ? 0 : flight.boost
       clouds.draw(renderer)
       optics.draw(scene,cam,streaks,battle.background)
       if(quality===0 && dt>0) {

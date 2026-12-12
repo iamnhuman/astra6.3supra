@@ -32,6 +32,11 @@ test('GitHub Pages can serve the root index without a dev server', () => {
   }
 })
 
+test('The toolbar starts with satellites off and sound enabled', () => {
+  assert.match(html, /id="satellites"[^>]*aria-pressed="false"[^>]*><svg><use href="#i-satellite"/)
+  assert.match(html, /id="sound"[^>]*aria-pressed="true"[^>]*><svg><use href="#i-volume"/)
+})
+
 test('Published JS and CSS resolve their dependencies under the project URL', () => {
   for (const file of readdirSync('assets').filter(name => /\.(js|css)$/.test(name))) {
     const parent = new URL('assets/' + file, root)

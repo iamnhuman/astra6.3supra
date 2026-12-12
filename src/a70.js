@@ -107,7 +107,7 @@ export function buildA70() {
     color,metalness,roughness,...extra,
   })
   const lacquer = new MeshPhysicalMaterial({
-    color:0xff590e,metalness:.41,roughness:.225,clearcoat:.84,clearcoatRoughness:.135,ior:1.46,
+    name:'A70Paint',
     side:DoubleSide,vertexColors:true,
   })
   const seam = mat(0x07080a,.04,.54,{side:DoubleSide})
@@ -848,11 +848,6 @@ export function buildA70() {
       group.add(mesh)
     }
   }
-  function paint(hex,metal,rough) {
-    lacquer.color.setHex(hex)
-    lacquer.metalness=metal
-    lacquer.roughness=rough+.025
-  }
   let raised=0,steer=0,blink=0
   function update(dt,flight,controls,rig) {
     const motion=rig.reduced?0:1
@@ -875,5 +870,5 @@ export function buildA70() {
     lowBeam.emissiveIntensity=4.6*MathUtils.smoothstep(lift,.46,1)
     for(const pod of pods) pod.rotation.x=-.548*lift
   }
-  return {root,paint,update,lamps,exhaust,seat:[-driver,.414,.31]}
+  return {root,paintwork:lacquer,update,lamps,exhaust,seat:[-driver,.414,.31]}
 }

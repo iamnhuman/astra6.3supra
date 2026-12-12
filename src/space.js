@@ -16,7 +16,7 @@ const { degToRad } = MathUtils
 const Y = new Vector3(0,1,0)
 const zenith = new Vector3(), forward = new Vector3(), east = new Vector3(), north = new Vector3()
 const m = new Matrix4()
-const q = new Quaternion(), mapOrbit = new Quaternion()
+const q = new Quaternion(), observer = new Quaternion()
 const V = value => ({ value })
 const textures = {
   daylight: ['day.jpg','day-4k.webp',true],
@@ -92,7 +92,7 @@ export class Space {
       cloudFrame:V(null), volumeReady:V(false),
       splitTime:V(-1), splitSeed:V(0), splitMotion:V(1), impactBasis:V(new Matrix3()),
       ...maps, vapor:V(flowVolume()), skyBasis:V(new Matrix3()), earthBasis:V(new Matrix3()), celestialBasis:V(new Matrix3()),
-      extent:V(new Vector2()), sun:V(new Vector3()), moon:V(new Vector3()),
+      extent:V(new Vector2()), sun:V(new Vector3()), surfaceSun:V(new Vector3()), moon:V(new Vector3()),
       heightKm:V(420), clockTime:V(0), cloudPhase:V(0), probe:V(false),
     }
     this.mat = new ShaderMaterial({
@@ -156,6 +156,7 @@ export class Space {
     this.solar = new Vector3(-.998,[-.025,-.32,-1.72][i],[-.048,-.15,.54][i]).normalize()
     this.lunar = new Vector3(-.363,-.095,-.927).normalize()
     this.uniforms.sun.value.copy(this.solar)
+    this.uniforms.surfaceSun.value.copy(this.solar).addScaledVector(Y,.315).normalize()
     this.uniforms.earthBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(this.frame))
     this.bakeReflection(this.renderer)
   }
@@ -164,23 +165,21 @@ export class Space {
     this.regions.update(dt)
     this.weather.update(dt)
     const u = this.uniforms
-    // On the overview, draw all celestial objects and surface hits in the
-    // same frame captured on zoom-in. The instruments still track flight.
-    const lock = rig.mapLock || 0
-    const orbit = lock ? mapOrbit.copy(flight.worldRotation).slerp(rig.mapFrame,lock) : flight.worldRotation
-    const inv = q.copy(orbit).invert()
-    u.celestialBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(inv).premultiply(
-      m2.makeRotationY(2.28)
-    ))
-    u.earthBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(inv.premultiply(this.frame)))
-    // Resolve true north in the current tangent plane, including after a turn.
-    if (lock) inv.copy(flight.worldRotation).invert().premultiply(this.frame)
+    // Stay in the live tangent frame at every distance. The globe shader
+    // measures rays from an eye on +Y, so rotate its entire coordinate
+    // system together. This preserves the direction of stars on a dolly.
+    const orbit = flight.worldRotation
+    const inv = q.copy(orbit).invert().premultiply(this.frame)
     zenith.copy(Y).applyQuaternion(inv)
     forward.set(-Math.sin(flight.yaw),0,-Math.cos(flight.yaw)).applyQuaternion(inv)
     east.crossVectors(Y,zenith).normalize()
     north.crossVectors(zenith,east)
     this.bearing = (MathUtils.radToDeg(Math.atan2(forward.dot(east),forward.dot(north)))+360)%360
-    u.skyBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(rig.sky))
+    observer.multiplyQuaternions(rig.parallax,orbit)
+    inv.copy(observer).invert()
+    u.celestialBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(inv).premultiply(m2.makeRotationY(2.28)))
+    u.earthBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(inv.premultiply(this.frame)))
+    u.skyBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(q.multiplyQuaternions(rig.parallax,rig.sky)))
     if (aspect < 1) {
       if (this.location === 0) this.solar.set(-.916,-.034,-.402).normalize()
       this.lunar.set(-.628,.085,-.774).normalize()
@@ -189,27 +188,29 @@ export class Space {
       this.lunar.set(-.363,-.095,-.927).normalize()
     }
     u.sun.value.copy(this.solar).applyQuaternion(orbit)
-    u.moon.value.copy(this.lunar).applyQuaternion(orbit)
-    u.clockTime.value = flight.time
-    const vf = rig.cockpit ? Math.tan(degToRad(rig.camera.fov/2)) :
-      Math.min(.92,.61 + Math.max(0,1.4-aspect)*.27) + flight.boost*.075*(1-lock)
-    u.extent.value.set(vf*aspect,vf)
-    // Interpolate the apparent angular radius, not the flight altitude.
-    // All Earth rendering, fracture projection and picking use the same eye.
-    u.heightKm.value = flight.altitude
-    if (rig.globe>0) {
-      const radius = 6371
-      const altitude = lock ? MathUtils.lerp(flight.altitude,rig.mapAltitude,lock) : flight.altitude
-      const current = Math.asin(radius/(radius+altitude))
-      const fit = Math.atan(rig.globeRadius*Math.min(u.extent.value.x,u.extent.value.y))
-      const angle = MathUtils.lerp(current,fit,rig.globe)
-      u.heightKm.value = radius*(1/Math.sin(angle)-1)
-    }
     const day = MathUtils.smoothstep(u.sun.value.y,-.75,-.05)
     this.key.position.copy(u.sun.value).addScaledVector(Y,.41).normalize().multiplyScalar(9)
-    this.key.intensity = 4.9*day
-    this.fill.intensity = 1.05+.98*day
-    this.rim.intensity = 2.4-.85*day
+    u.surfaceSun.value.copy(u.sun.value).addScaledVector(Y,.315).normalize().applyQuaternion(rig.parallax)
+    u.sun.value.applyQuaternion(rig.parallax)
+    u.moon.value.copy(this.lunar).applyQuaternion(observer)
+    u.clockTime.value = flight.time
+    const vf = rig.cockpit ? Math.tan(degToRad(rig.camera.fov/2)) :
+      Math.min(.92,.61 + Math.max(0,1.4-aspect)*.27) + flight.boost*.075
+    u.extent.value.set(vf*aspect,vf)
+    // Convert the same smooth pullback to an angular radius for the
+    // planetary pass. Actual climbs and descents still change the range.
+    u.heightKm.value = flight.altitude
+    if (rig.pullback>0) {
+      const radius = 6371
+      const h = 1+flight.altitude/radius
+      const fit = Math.atan(.716*Math.min(u.extent.value.x,u.extent.value.y))
+      const extra = 1/Math.sin(fit)-(1+420/radius)
+      const angle = MathUtils.lerp(Math.asin(1/h),Math.asin(1/(h+extra)),rig.pullback)
+      u.heightKm.value = radius*(1/Math.sin(angle)-1)
+    }
+    this.key.intensity = 4.25*day
+    this.fill.intensity = .84+.63*day
+    this.rim.intensity = 2.1-.74*day
     this.rim.color.setHex(0x9dcaff)
     this.scene.environmentIntensity = .64+.37*day
   }

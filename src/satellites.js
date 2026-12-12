@@ -1,6 +1,6 @@
 import {
   AdditiveBlending, BufferAttribute, BufferGeometry, DataTexture, DynamicDrawUsage,
-  Group, LineBasicMaterial, LineSegments, MathUtils, Mesh, PerspectiveCamera, Quaternion,
+  LineBasicMaterial, LineSegments, MathUtils, Mesh, Quaternion,
   Raycaster, Sprite, SpriteMaterial, Vector3,
 } from 'three'
 import { createSatellite } from './satellite-model.js'
@@ -17,7 +17,7 @@ const hull = [
 const axes = () => [new Vector3(),new Vector3(),new Vector3()]
 const carAxes = axes(), partAxes = axes(), cross = new Vector3()
 const centre = new Vector3(), separation = new Vector3(), relative = new Vector3()
-const attitude = new Quaternion(), orientation = new Quaternion(), identity = new Quaternion()
+const attitude = new Quaternion(), orientation = new Quaternion()
 const point = new Vector3(), offset = new Vector3(), forward = new Vector3()
 
 function basis(vectors,q) {
@@ -191,21 +191,12 @@ class Sparks {
 
 export class Satellites {
   constructor(scene,small=false) {
-    this.scene = new Group()
-    this.stations = new Group()
-    this.scene.add(this.stations)
-    scene.add(this.scene)
-    this.field = new SatelliteField(this.stations,small)
+    this.scene = scene
+    this.small = small
+    this.enabled = false
+    this.generation = 0
+    this.field = null
     this.wrecks = []
-    this.sparks = new Sparks(this.scene,small)
-    this.fixedCamera = new PerspectiveCamera()
-    this.fieldOrigin = new Vector3()
-    this.prevPosition = new Vector3()
-    this.inverse = new Quaternion()
-    this.hull = new Group()
-    this.picker = new Raycaster()
-    this.proxy = new Mesh()
-    this.intersections = []
     this.previous = new Quaternion()
     this.origin = new Vector3()
     this.destination = new Vector3()
@@ -214,23 +205,41 @@ export class Satellites {
     this.reset()
   }
 
+  setEnabled(enabled) {
+    enabled = Boolean(enabled)
+    if (this.enabled===enabled) return
+    this.enabled = enabled
+    if (!enabled) return this.hide()
+
+    // Leave the scene and station grid entirely unallocated until requested.
+    // Reuse them across toggles so a wreck stays gone for this flight.
+    if (!this.field) {
+      this.field = new SatelliteField(this.scene,this.small)
+      this.sparks = new Sparks(this.scene,this.small)
+      this.picker = new Raycaster()
+      this.proxy = new Mesh()
+      this.intersections = []
+    }
+    if (!this.camera || this.descending) return this.hide()
+    this.field.populate(this.origin)
+    this.field.draw(this.origin,this.camera)
+  }
+
   reset() {
     this.shotCount = this.count = this.lastTime = 0
-    this.locked = false
-    this.retained = 0
-    this.prevPosition.set(0,0,0)
-    this.fieldOrigin.set(0,0,0)
-    this.stations.position.set(0,0,0)
-    this.scene.quaternion.identity()
-    this.inverse.identity()
+    this.descending = false
+    this.previous.identity()
     this.origin.set(0,0,0)
-    this.field.removed.clear()
-    this.field.populate(this.origin)
+    this.field?.removed.clear()
+    if (this.enabled) this.field.populate(this.origin)
     this.hide()
   }
 
   hide() {
+    // A pulse launched before hiding must not hit a newly enabled field.
+    this.generation++
     this.target = null
+    if (!this.field) return
     this.sparks.lines.visible = this.sparks.flash.visible = false
     for (const sat of this.wrecks) sat.group.visible = false
     this.field.hide()
@@ -239,6 +248,7 @@ export class Satellites {
   // Pick an existing object along the current heading. A camera switch
   // never teleports a station or restores one the driver already hit.
   intercept(flight) {
+    if (!this.enabled || this.descending) return false
     forward.set(0,0,-1).applyQuaternion(flight.rotation)
     this.target = null
     let best = Infinity
@@ -262,7 +272,7 @@ export class Satellites {
   // T is an explicit approach assist. Thrust and boost stay manual, and any
   // steering, braking or stabilisation immediately releases the approach.
   guide(flight,controls) {
-    if (!this.target) return controls
+    if (!this.enabled || !this.target) return controls
     if (flight.diving || flight.entering || controls.stabilize || controls.throttle<0 ||
         controls.turn || controls.roll || controls.pitch) {
       this.target=null
@@ -283,68 +293,24 @@ export class Satellites {
       pitch:MathUtils.clamp(3.15*pitch,-1,1)}
   }
 
-  // Visible instances are drawn in a frame that is fixed to the observer
-  // in overview. The vehicle remains at the local renderer's origin. These
-  // transforms are also used for shot contacts and separating fragments.
-  toWorld(p) {return p.applyQuaternion(this.inverse).add(this.origin)}
-  toLocal(p) {return p.sub(this.origin).applyQuaternion(this.scene.quaternion)}
-
-  frame(flight,rig) {
-    const cam = rig.camera
-    const align = rig.mapLock ?? 0
-    const locked = align===1
-    const fixed = this.fixedCamera
-    this.destination.subVectors(flight.displacement,this.prevPosition).multiplyScalar(LOCAL_RATE).add(this.origin)
-    this.prevPosition.copy(flight.displacement)
-    if (locked || this.retained>0) {
-      // Return the constellation to the chase frame with the lens blend.
-      // Reversing the zoom midway preserves the current orientation.
-      if (!locked) this.inverse.slerp(identity,Math.max(0,1-align/this.retained))
-      this.retained=align
-    }
-    if (!locked || !this.locked) {
-      this.fieldOrigin.copy(this.destination)
-      if (this.retained>0) {
-        fixed.position.copy(cam.position).applyQuaternion(this.inverse)
-        fixed.quaternion.multiplyQuaternions(this.inverse,cam.quaternion)
-      }
-    }
-    if (locked) {
-      // A fixed camera holds the whole constellation still. Invert the
-      // vehicle camera's pose so turns, pitch and boost move only the car.
-      this.inverse.copy(cam.quaternion).invert().premultiply(fixed.quaternion)
-      this.destination.copy(cam.position).applyQuaternion(this.inverse).negate()
-        .add(fixed.position).add(this.fieldOrigin)
-    }
-    if (this.retained>0) {
-      this.scene.quaternion.copy(this.inverse).invert()
-      fixed.projectionMatrix.copy(cam.projectionMatrix)
-      fixed.projectionMatrixInverse.copy(cam.projectionMatrixInverse)
-      fixed.updateMatrixWorld()
-      this.view=fixed
-    } else {
-      this.inverse.identity()
-      this.scene.quaternion.identity()
-      this.view=cam
-    }
-    this.stations.position.subVectors(this.fieldOrigin,this.destination)
-    this.locked=locked
-  }
+  // Station anchors are in world metres. The foreground is drawn relative
+  // to the car at all zoom levels, including while a pulse is in flight.
+  toWorld(p) {return p.add(this.origin)}
+  toLocal(p) {return p.sub(this.origin)}
 
   // First reject the bounding sphere, then intersect the triangles of the
   // actual LOD on screen. Empty space around a panel is a genuine miss.
   pick(target,camera) {
+    if (!this.enabled || this.descending) return null
     const ray=this.picker
     ray.setFromCamera(target,camera)
     ray.near=camera.near
     ray.far=camera.far
-    this.toWorld(ray.ray.origin).sub(this.fieldOrigin)
-    ray.ray.direction.applyQuaternion(this.inverse)
     let nearest=null
     for (const s of this.field.visible) {
       const {batch,instanceIndex}=s
       if (batch.geometry.attributes.stationFade?.getX(instanceIndex)<.12) continue
-      relative.subVectors(s.anchor,this.fieldOrigin)
+      relative.subVectors(s.anchor,this.origin)
       if (ray.ray.distanceSqToPoint(relative)>4**2) continue
       this.proxy.geometry=batch.geometry
       this.proxy.material=batch.material
@@ -353,10 +319,9 @@ export class Satellites {
       this.proxy.raycast(ray,this.intersections)
       for (const hit of this.intersections) if (hit.distance<ray.far) {
         ray.far=hit.distance
-        nearest={site:s,point:hit.point}
+        nearest={site:s,point:hit.point,generation:this.generation}
       }
     }
-    if (nearest) this.toLocal(nearest.point.add(this.fieldOrigin))
     return nearest
   }
 
@@ -374,14 +339,15 @@ export class Satellites {
   }
 
   strike(hit) {
+    if (!this.enabled || this.descending || hit?.generation!==this.generation) return false
     if (this.field.removed.has(hit.site.id)) return false
-    point.copy(hit.point).applyQuaternion(this.inverse)
+    point.copy(hit.point)
     relative.subVectors(hit.site.anchor,this.origin)
     const impulse=this.impactVelocity.subVectors(relative,point).normalize().multiplyScalar(-14)
     this.breakApart(hit.site,relative,impulse)
     if (!this.reduced) this.sparks.update(0,offset.set(0,0,0))
     this.shotCount++
-    this.field.draw(this.fieldOrigin,this.view)
+    this.field.draw(this.origin,this.camera)
     return true
   }
 
@@ -389,18 +355,20 @@ export class Satellites {
     if (flight.time<this.lastTime) this.reset()
     this.lastTime = flight.time
     this.reduced = rig.reduced
-    this.frame(flight,rig)
-    const travel = this.travel.subVectors(this.destination,this.origin)
-    if (flight.diving || flight.entering) {
+    this.camera = rig.camera
+    this.destination.copy(flight.displacement).multiplyScalar(LOCAL_RATE)
+    const descending = flight.diving || flight.entering
+    if (this.enabled && descending && !this.descending) this.hide()
+    this.descending = descending
+    if (!this.enabled || descending) {
       if (flight.entering) this.shotCount=this.count=0
+      this.previous.copy(body.quaternion)
       this.origin.copy(this.destination)
-      this.hide()
       return null
     }
 
-    this.hull.position.copy(body.position).applyQuaternion(this.inverse)
-    this.hull.quaternion.multiplyQuaternions(this.inverse,body.quaternion)
-    this.field.populate(this.fieldOrigin)
+    const travel = this.travel.subVectors(this.destination,this.origin)
+    this.field.populate(this.destination)
     let hit = null
     if (dt>0) {
       this.sparks.update(dt,travel)
@@ -414,7 +382,7 @@ export class Satellites {
         relative.subVectors(s.anchor,this.origin)
         if (relative.lengthSq()>range || this.field.removed.has(s.id)) continue
         const model = this.field.types[s.variant].body
-        const t = collision(s,model,this.hull,relative,motion,this.previous)
+        const t = collision(s,model,body,relative,motion,this.previous)
         if (t>1) continue
         const impact = this.impactVelocity.copy(motion).multiplyScalar(1/dt)
         const sat=this.breakApart(s,relative.addScaledVector(motion,t),impact)
@@ -425,9 +393,9 @@ export class Satellites {
         fragments(sat,dt*(1-t))
       }
     }
-    this.previous.copy(this.hull.quaternion)
+    this.previous.copy(body.quaternion)
     this.origin.copy(this.destination)
-    this.field.draw(this.fieldOrigin,this.view)
+    this.field.draw(this.origin,this.camera)
     return hit
   }
 }

@@ -74,11 +74,11 @@ export class CloudPass {
     this.write=target()
     const jitter=V(new Vector2())
     const {extent,heightKm,earthBasis,skyBasis,weatherFrame,weatherRegion,weatherMix,clouds,
-      cloudPhase,vapor,sun,cloudRelief,reliefMix,clockTime}=u
+      cloudPhase,vapor,surfaceSun,cloudRelief,reliefMix,clockTime}=u
     const camera={extent,heightKm,skyBasis,jitter}
     this.trace=pass(trace,{
       ...camera,earthBasis,weatherFrame,weatherRegion,weatherMix,clouds,cloudPhase,vapor,
-      sun,cloudRelief,reliefMix,clockTime,sampleCount:V(32),phase:V(0),pixelScale:V(1),
+      surfaceSun,cloudRelief,reliefMix,clockTime,sampleCount:V(32),phase:V(0),pixelScale:V(1),
     })
     this.resolve=pass(resolve,{
       ...camera,current:V(this.samples.texture),history:V(null),oldView:V(new Matrix3()),

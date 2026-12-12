@@ -5,15 +5,22 @@ import {runInNewContext} from 'node:vm'
 import {FlightAudio} from '../src/audio.js'
 
 // Keep the real sample buffers and scheduling, with no sound device.
-function sound() {
-  const param=()=>({setTargetAtTime(value){this.value=value}})
+function device() {
+  const param=()=>({
+    setTargetAtTime(value){this.value=value},
+    cancelScheduledValues(time){this.cancelled=time},
+    setValueAtTime(){},linearRampToValueAtTime(){},
+  })
   const node=()=>({
     context:ctx, gain:param(), frequency:param(), Q:param(),
+    playbackRate:param(),detune:param(),pan:param(),
     connect(){}, disconnect(){}, setPeriodicWave(){},
     start(time,offset){this.offset=offset}, stop(time){this.end=time},
   })
   const ctx={
-    currentTime:0, sampleRate:24000, resume:async()=>{},
+    currentTime:0, sampleRate:24000, state:'running',
+    async resume(){this.state='running'}, async suspend(){this.state='suspended'},
+    createStereoPanner:node,
     createGain:node, createConvolver:node, createBiquadFilter:node,
     createOscillator:node, createBufferSource:node, createPeriodicWave(){},
     createBuffer(count,size,rate){
@@ -22,12 +29,98 @@ function sound() {
     },
   }
   ctx.destination=node()
+  return ctx
+}
+
+function sound() {
   const audio=new FlightAudio()
-  audio.ctx=ctx
+  audio.ctx=device()
   audio.build()
-  audio.enabled=true
   return audio
 }
+
+function installDevice(t,ctx) {
+  const original=Object.getOwnPropertyDescriptor(globalThis,'AudioContext')
+  globalThis.AudioContext=class {constructor(){return ctx}}
+  t.after(()=>{
+    if (original) Object.defineProperty(globalThis,'AudioContext',original)
+    else delete globalThis.AudioContext
+  })
+}
+
+const cruise={thrust:.8,boost:0,speed:5,slip:0}
+
+test('sound starts on launch when autoplay is allowed and reuses the same graph',t=>{
+  const ctx=device(), audio=new FlightAudio()
+  installDevice(t,ctx)
+  assert.equal(audio.enabled,true)
+  assert.equal(audio.start(),true)
+  const {master}=audio
+  assert.equal(audio.audible,true)
+  assert.ok(master.gain.value>0)
+  audio.update(cruise,false)
+  assert.ok(audio.motor.gain.value>0 && audio.nextChange>0)
+  audio.start()
+  assert.equal(audio.master,master)
+  assert.equal(audio.setEnabled(false),false)
+  assert.equal(master.gain.value,0)
+  assert.equal(audio.setEnabled(true),true)
+  assert.equal(audio.master,master)
+  assert.ok(master.gain.value>0)
+})
+
+test('blocked autoplay retries on a gesture without replaying earlier effects',async t=>{
+  const ctx=device(), audio=new FlightAudio()
+  installDevice(t,ctx)
+  ctx.state='suspended'
+  let attempts=0
+  ctx.resume=async()=>{
+    if (++attempts===1) throw new Error('autoplay blocked')
+    ctx.state='running'
+  }
+  assert.equal(audio.start(),true)
+  await Promise.resolve()
+  assert.equal(audio.enabled,true)
+  assert.equal(audio.audible,false)
+  audio.update(cruise,false)
+  audio.impact(14)
+  audio.battle(-1,12,0,.1)
+  audio.entry({burnTime:5,heat:1,breakup:1},0)
+  assert.ok(!audio.nextChange && !audio.impactCue && !audio.beamCue && !audio.emberCue)
+  audio.start()
+  assert.equal(audio.audible,true)
+  assert.equal(attempts,2)
+  audio.impact(20)
+  assert.ok(audio.impactCue)
+})
+
+test('muting wins over pending autoplay, later gestures and pause transitions',async t=>{
+  const ctx=device(), audio=new FlightAudio()
+  installDevice(t,ctx)
+  audio.setPaused(true)
+  audio.start()
+  assert.ok(!audio.ctx)
+  ctx.state='suspended'
+  let release, attempts=0
+  ctx.resume=()=>new Promise(resolve=>{
+    attempts++
+    release=()=>{ctx.state='running';resolve()}
+  })
+  audio.setPaused(false)
+  assert.equal(attempts,1)
+  assert.equal(audio.setEnabled(false),false)
+  assert.equal(audio.master.gain.cancelled,0)
+  release()
+  await Promise.resolve()
+  audio.setPaused(true)
+  audio.setPaused(false)
+  audio.start()
+  assert.equal(attempts,1)
+  assert.equal(audio.enabled,false)
+  assert.equal(audio.master.gain.value,0)
+  audio.impact(8)
+  assert.ok(!audio.impactCue)
+})
 
 function peak(samples,start,end) {
   let max=0

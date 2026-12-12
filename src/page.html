@@ -28,6 +28,12 @@
 <body>
   <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-satellite" viewBox="0 0 24 24">
+      <g transform="rotate(-42 12 12)">
+        <rect x="9" y="8" width="6" height="8" rx="1.2"/>
+        <path d="M1 9h5v6H1zM18 9h5v6h-5zM6 12h3m6 0h3M12 16v2m-3 1a5 5 0 0 1 6 0M12 8V5m-2-1h4"/>
+      </g>
+    </symbol>
     <g id="modelWheels" fill="none" stroke="currentColor">
       <circle cx="31" cy="35" r="8.2" stroke-width="3"/><circle cx="112" cy="35" r="8.2" stroke-width="3"/>
       <circle cx="31" cy="35" r="4"/><circle cx="112" cy="35" r="4"/>
@@ -56,9 +62,10 @@
         <div class="cursor"></div>
       </div>
       <nav class="tools" aria-label="Полёт">
+        <button class="round" id="satellites" aria-label="Спутники" data-tip="Включить спутники" aria-pressed="false"><svg><use href="#i-satellite"/></svg></button>
         <button class="round" id="battle" aria-label="Парные лазеры" aria-keyshortcuts="G" data-tip="Лазеры · G" aria-pressed="false"><svg><use href="#i-target"/></svg></button>
         <button class="round" id="camera" aria-label="Камера" data-tip="Камера · C" aria-expanded="false"><svg><use href="#i-camera"/></svg></button>
-        <button class="round" id="sound" aria-label="Включить звук" data-tip="Звук · M" aria-pressed="false"><svg><use href="#i-mute"/></svg></button>
+        <button class="round" id="sound" aria-label="Выключить звук" aria-keyshortcuts="M" data-tip="Звук · M" aria-pressed="true"><svg><use href="#i-volume"/></svg></button>
         <button class="round" id="settings" aria-label="Выбор Supra и настройки" data-tip="Выбор Supra и настройки"><svg><use href="#i-options"/></svg></button>
         <button class="round" id="full" aria-label="На весь экран" data-tip="На весь экран · F"><svg><use href="#i-full"/></svg></button>
         <button class="round" id="pause" aria-label="Пауза" data-tip="Пауза · P"><svg><use href="#i-pause"/></svg></button>
@@ -174,7 +181,7 @@
     <section id="controls" hidden>
       <h1>Управление</h1>
       <div id="keys"></div>
-      <p class="touch-detail">Чтобы сбить спутник, включите лазеры и коснитесь корпуса или панели. Для тарана выберите «Курс на спутник» в меню паузы. Движение джойстика вернёт ручное управление.</p>
+      <p class="touch-detail">Включите спутники кнопкой на верхней панели. Для тарана выберите «Курс на спутник» в меню паузы. Чтобы сбить спутник, включите лазеры и коснитесь корпуса или панели.</p>
       <p class="touch-detail">Левый джойстик меняет направление. Справа расположены стабилизация, форсаж и кнопки тяги. Ведите пальцем по экрану для обзора. Сведите два пальца, чтобы отдалить камеру, или выберите «Вся Земля» в меню камеры. Коснитесь значка прицела, затем ведите пальцем по цели. Для раскола удерживайте палец на одном месте до заполнения кольца. «Огонь» повторяет выстрел по прицелу.</p>
       <details>
         <summary>Геймпад</summary>

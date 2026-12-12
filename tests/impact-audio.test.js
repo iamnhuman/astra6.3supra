@@ -27,9 +27,10 @@ function sound() {
 
 test('a satellite strike has a stereo debris tail, scales with speed and stops on pause',()=>{
   const audio=sound()
+  audio.setEnabled(false)
   audio.impact(12)
   assert.ok(!audio.impactCue)
-  audio.enabled=true
+  audio.setEnabled(true)
   audio.impact(2)
   const first=audio.impactCue, soft=first.envelope.gain.value
   const left=first.source.buffer.getChannelData(0),right=first.source.buffer.getChannelData(1)

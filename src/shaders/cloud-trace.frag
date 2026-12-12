@@ -3,7 +3,7 @@ uniform sampler2D weatherRegion, clouds, cloudRelief;
 uniform highp sampler3D vapor;
 uniform mat3 skyBasis, earthBasis, weatherFrame;
 uniform vec2 extent, jitter;
-uniform vec3 sun;
+uniform vec3 surfaceSun;
 uniform float heightKm, clockTime, cloudPhase, weatherMix, reliefMix, pixelScale, phase;
 uniform int sampleCount;
 
@@ -62,8 +62,12 @@ float extinction(vec3 p, float km, Air a, bool fine) {
     const vec3 normal = normalize(vec3(.36,.79,.49));
     q -= normal*(2.*dot(normal,q));
     vec4 cell = eddies(q,118.,a.width);
-    float profile = water+.29*cell.a+.14*cell.b+.065*cell.r;
-    float convection = smoothstep(.39,.87,profile+.17*a.plume+.15*a.lift);
+    // In the measured region let the spectral bands drive the cloud type.
+    // The coarser global atlas still needs more procedural structure.
+    float ice = a.localMap*smoothstep(.075,.35,.5*(b.g+b.b)-b.r);
+    float detail = 1.-a.localMap*(.42+.31*ice);
+    float profile = water+detail*(.29*cell.a+.14*cell.b+.065*cell.r);
+    float convection = smoothstep(.39,.87,profile+.17*a.plume+.15*a.lift-.19*ice);
     float cloudTop = 1.42+.88*profile+(.68+3.36*a.plume)*convection
                    + .78*cell.r+1.46*cell.a+.42*a.lift;
     if (km>cloudTop+1.45 && km>3.48) return 0.;
@@ -83,6 +87,7 @@ float extinction(vec3 p, float km, Air a, bool fine) {
             ridges += small*(.19*curls.a-.08*curls.g);
         }
     }
+    ridges *= detail;
     float wet = profile+ridges;
     float strataTop = 1.02+1.19*profile+.33*a.lift+.74*cell.b+1.37*ridges;
     float deck = smoothstep(.56,.95,km+.17*cell.g)
@@ -96,7 +101,7 @@ float extinction(vec3 p, float km, Air a, bool fine) {
     // Deep, moist cells have a thin outflow shelf below their summit.
     float cap = smoothstep(3.7,5.4,km)*(1.-smoothstep(5.4,6.95,km))
               * smoothstep(.65,.95,wet)*a.plume;
-    return (.62-.21*a.plume)*deck + (.24+.48*a.plume)*column+.17*cap;
+    return (1.-.65*ice)*((.62-.21*a.plume)*deck + (.24+.48*a.plume)*column)+.17*cap;
 }
 
 // Progressively longer segments toward the sun. Integrate to the ceiling
@@ -147,7 +152,7 @@ vec4 integrate(vec3 ground, vec3 bottom, vec3 top, vec3 light, Air a,
     vec4 wisps = eddies(drift+stream.rgb*9.,35.,footprint);
     float cirrus = frozen*smoothstep(.09,.66,waterContent(upper))
                  * smoothstep(-.45,.44,stream.r+.58*stream.b+.28*wisps.g);
-    float veil = 1.-exp(-cirrus*.49/max(.32,mu));
+    float veil = 1.-exp(-cirrus*.73/max(.32,mu));
     float transmission = 1.-veil;
     float direct = .76*veil;
     float diffuse = .56*veil;
@@ -205,7 +210,7 @@ void main() {
     if (ray.y>=0. || root<.0064 || footprint>9.) return;
     Air a;
     a.up = normalize(ground);
-    vec3 light = weatherFrame*(earthBasis*normalize(sun+vec3(0.,.315,0.)));
+    vec3 light = weatherFrame*(earthBasis*surfaceSun);
     float noon = dot(a.up,light);
     if (noon<-.17) return;
     vec3 bottom = pointAt(ray,h,root,BASE);
@@ -213,7 +218,7 @@ void main() {
     a.wind = vec3(-.014,.004,.002)*clockTime;
     float edge = max(length(bottom.xy+a.wind.xy),length(top.xy+a.wind.xy));
     a.localMap = weatherMix*step(.84,a.up.z)*(1.-smoothstep(1460.,1850.,edge));
-    a.mapLod = log2(max(1.35,footprint)*float(textureSize(weatherRegion,0).x)/4000.);
+    a.mapLod = log2(max(1.,footprint*float(textureSize(weatherRegion,0).x)/4000.));
     a.atlasLod = log2(max(1.,footprint*float(textureSize(clouds,0).x)/(PI2*R)));
     float seed = fract(phase+52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
     gl_FragColor = integrate(ground,bottom,top,light,a,noon,seed,footprint);

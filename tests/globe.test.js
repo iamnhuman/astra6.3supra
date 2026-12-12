@@ -38,24 +38,7 @@ async function setup(t) {
     space.update(flight,rig,aspect,dt)
     assert.ok(flight.rotation.equals(rotation),'view changes must not steer the vehicle')
   }
-  return {flight,body,rig,update,u,surfaceHit}
-}
-
-// Earth and the car have different projection matrices. Measure both in
-// fractions of the shorter screen dimension so the heading is aspect-correct.
-function projectedCar({body,rig,u},aspect) {
-  const scale=new Vector2(aspect,1).multiplyScalar(.5/Math.min(aspect,1))
-  const earth=new Vector3(0,-1,0).applyMatrix3(u.skyBasis.value.clone().transpose())
-  const planet=new Vector2(-earth.x/earth.z,-earth.y/earth.z).divide(u.extent.value).multiply(scale)
-  function project(z) {
-    const point=body.localToWorld(new Vector3(0,0,z)).project(rig.camera)
-    assert.ok(Math.max(Math.abs(point.x),Math.abs(point.y),Math.abs(point.z))<1,'car in frame')
-    return new Vector2(point.x,point.y).multiply(scale)
-  }
-  const origin=project(0)
-  const forward=project(-2).sub(origin)
-  const inward=planet.sub(origin)
-  return {origin,radius:inward.length(), alignment:forward.normalize().dot(inward.normalize())}
+  return {flight,body,rig,update,u,surfaceHit,space}
 }
 
 // The limb of the unit sphere is the circle where the surface normal is
@@ -71,7 +54,7 @@ function checkGlobe({u,surfaceHit},aspect) {
     return new Vector2(-view.x/view.z,-view.y/view.z).divide(u.extent.value)
   }
   const center=project(new Vector3())
-  assert.ok(center.clone().multiply(screen).length()<.005,'planet should be centred')
+  assert.ok(center.clone().multiply(screen).length()<.17,'planet stays just below the car in level flight')
   const radius=Math.sqrt(1-1/(height*height))
   const hit=new Vector3()
   for (let i=0;i<16;i++) {
@@ -79,7 +62,7 @@ function checkGlobe({u,surfaceHit},aspect) {
     const edge=project(new Vector3(radius*Math.cos(a),1/height,radius*Math.sin(a)))
     assert.ok(Math.max(Math.abs(edge.x),Math.abs(edge.y))<.9,'clear margin around the limb')
     const size=edge.clone().sub(center).multiply(screen).length()
-    assert.ok(size>=.7 && size<=.84,'fraction of short screen dimension: '+size)
+    assert.ok(size>=.66 && size<=.8,'fraction of short screen dimension: '+size)
     const inside=center.clone().lerp(edge,.98)
     const outside=center.clone().lerp(edge,1.02)
     assert.ok(surfaceHit(inside,u,hit))
@@ -108,147 +91,111 @@ test('full zoom frames the whole globe in portrait, landscape and square views',
   }
 })
 
-test('turning and resizing preserve the limb and aim without changing flight altitude', {skip}, async t=>{
+test('the zoom wheel and shortcut pull straight back on every exterior shot', {skip},async t=>{
   const view=await setup(t)
-  const {rig,flight,update,u}=view
-  flight.altitude=780
-  rig.toggleGlobe()
-  update(2,16/9)
-  checkGlobe(view,16/9)
-  rig.drag(320,-110)
-  for (let i=0;i<120;i++) {
-    flight.update(1/60,{turn:1,roll:.35,boost:true})
-    update(1/60,390/844)
-  }
-  assert.ok(Math.abs(flight.yaw)>.1 && flight.distance>0)
-  assert.equal(flight.altitude,780)
-  checkGlobe(view,390/844)
-  rig.toggleGlobe()
-  update(2,390/844)
-  assert.ok(Math.abs(u.heightKm.value-flight.altitude)<1)
-})
-
-test('the nose points towards the planet in overview, including after a turn and drag', {skip}, async t=>{
-  const view=await setup(t)
-  const {flight,rig,update}=view
-  for (const aspect of [390/844,16/9]) {
+  const {rig,body,flight,update,u,space}=view
+  const reference=new Rig(new PerspectiveCamera())
+  const pivot=new Vector3(), direction=new Vector3()
+  for (const mode of [0,1,2,4]) for (const aspect of [390/844,16/9]) {
     flight.reset()
-    rig.select(0,true)
-    rig.dolly(10000)
-    update(2,aspect)
-    const start=projectedCar(view,aspect)
-    assert.ok(start.alignment>.97,'initial alignment '+start.alignment)
-    rig.drag(320,-110)
-    for (let i=0;i<120;i++) {
-      flight.update(1/60,{turn:1})
-      update(1/60,aspect)
+    rig.select(mode,true)
+    reference.select(mode,true)
+    rig.drag(114,32)
+    reference.drag(114,32)
+    const both=(dt)=>{
+      update(dt,aspect)
+      reference.update(dt,flight,body,aspect)
+      const close=reference.camera, wide=rig.camera
+      assert.equal(rig.index,mode)
+      assert.ok(close.quaternion.angleTo(wide.quaternion)<1e-7)
+      assert.equal(close.fov,wide.fov)
+      pivot.set(0,mode===1 ? .27 : -.035,.20).applyQuaternion(body.quaternion).add(body.position)
+      const center=pivot.clone().project(wide)
+      assert.ok(Math.hypot(center.x,center.y)<1e-7)
+      direction.subVectors(wide.position,pivot)
+      assert.ok(direction.angleTo(close.position.clone().sub(pivot))<1e-7)
+      // Pulling away from Earth produces parallax on the surface but no
+      // relative rotation of distant stars, the sun or the vehicle.
+      const toStar=new Vector3(0,0,-1).applyMatrix3(u.skyBasis.value).applyMatrix3(u.celestialBasis.value)
+      const expected=new Vector3(0,0,-1).applyQuaternion(reference.sky)
+        .applyQuaternion(flight.worldRotation.clone().invert()).applyAxisAngle(new Vector3(0,1,0),2.28)
+      assert.ok(toStar.distanceTo(expected)<1e-7)
+      const sun=u.sun.value.clone().applyMatrix3(u.skyBasis.value.clone().transpose())
+      const local=space.solar.clone().applyQuaternion(flight.worldRotation).applyQuaternion(reference.sky.clone().invert())
+      assert.ok(sun.distanceTo(local)<1e-7)
+      return direction.length()/close.position.distanceTo(pivot)
     }
-    assert.ok(Math.abs(flight.yaw)>.1 && flight.pitch===0)
-    const turned=projectedCar(view,aspect)
-    assert.ok(turned.alignment>.97,'turn alignment '+turned.alignment)
-    for (let i=0;i<120;i++) {
-      flight.update(1/60,{pitch:-1})
-      update(1/60,aspect)
-    }
-    const descending=projectedCar(view,aspect)
-    assert.ok(descending.alignment>.97,'descent alignment '+descending.alignment)
-  }
-})
-
-test('pitch moves the projected vehicle closer to or farther from Earth during flight', {skip}, async t=>{
-  const view=await setup(t)
-  const {flight,rig,update}=view
-  for (const aspect of [390/844,16/9]) for (const pitch of [-1,1]) {
-    flight.reset()
-    rig.select(0,true)
+    both(0)
+    rig.dolly(280)
+    const wheel=rig.zoom
+    both(2)
     rig.toggleGlobe()
-    update(2,aspect)
-    const start=projectedCar(view,aspect)
-    const altitude=flight.altitude
-    for (let i=0;i<480;i++) {
-      flight.update(1/60,{pitch})
-      update(1/60,aspect)
+    for(let i=0;i<240;i++) {
+      flight.update(1/60,{throttle:1,turn:.74,roll:.3,pitch:i<90 ? -.42 : .7,boost:i>=30})
+      const ratio=both(1/60)
+      if (i>90) assert.ok(ratio>3.2)
     }
-    const end=projectedCar(view,aspect)
-    assert.ok((flight.altitude-altitude)*pitch>40)
-    assert.ok((end.radius-start.radius)*pitch>.01,
-      'pitch '+pitch+' at aspect '+aspect+' moved radius from '+start.radius+' to '+end.radius)
-    if (pitch<0) assert.ok(end.alignment>.97,'descent alignment '+end.alignment)
-    if (pitch>0) assert.ok(end.alignment<-.97,'climb alignment '+end.alignment)
+    assert.ok(flight.distance>35)
+    rig.toggleGlobe()
+    assert.equal(rig.zoom,wheel)
+    both(2)
+    rig.dolly(-280)
+    assert.ok(Math.abs(both(2)-1)<1e-5)
   }
 })
 
-test('at an intermediate wheel zoom the car faces Earth and its distance changes at low speed', {skip}, async t=>{
+test('terrain, light and altitude keep following the same flight at all distances', {skip},async t=>{
   const view=await setup(t)
-  const {flight,rig,update}=view
-  const aspect=2510/1334
-  flight.update(.915,{throttle:-1}).update(4)
-  flight.altitude=435
-  rig.dolly(930)
-  rig.drag(210,-440)
-  update(2,aspect)
-  assert.ok(rig.globe<1 && !rig.overview)
-  const start=projectedCar(view,aspect)
-  assert.ok(start.alignment>.97)
-  for(let i=0;i<300;i++){
-    flight.update(1/60,{pitch:-1})
-    update(1/60,aspect)
+  const {rig,flight,update,u,space,surfaceHit}=view
+  rig.reduced=true // Isolate motion due to flight from the idle camera sway.
+  for(const zoom of [0,690,930,10000]) {
+    flight.reset()
+    rig.select(1,true)
+    rig.dolly(zoom)
+    update(2,16/9)
+    const point=()=>{
+      const p=new Vector3()
+      assert.ok(surfaceHit(new Vector2(.12,-.37),u,p))
+      return p.applyMatrix3(u.earthBasis.value)
+    }
+    const ground=point(), height=u.heightKm.value, key=space.key.position.clone()
+    for(let i=0;i<180;i++) {
+      flight.update(1/60,{throttle:1})
+      update(1/60,16/9)
+    }
+    assert.ok(ground.distanceTo(point())>.001)
+    const target=ground.applyQuaternion(space.frame.clone().invert())
+      .applyQuaternion(flight.worldRotation.clone().invert()).applyQuaternion(space.frame)
+    assert.ok(point().distanceTo(target)<1e-7)
+    assert.ok(space.key.position.distanceTo(key)>.001)
+    assert.equal(u.heightKm.value,height)
+    const first=flight.altitude
+    for(let i=0;i<100;i++) {
+      flight.update(1/60,{pitch:1})
+      update(1/60,16/9)
+    }
+    assert.ok(flight.altitude>first+5)
+    assert.ok(u.heightKm.value>height+5)
+    assert.ok(Math.abs(flight.pitch)>1)
   }
-  const end=projectedCar(view,aspect)
-  assert.ok(end.alignment>.97 && end.radius<start.radius)
-  assert.ok(flight.altitude<425)
 })
 
-for (const zoom of [930,10000]) {
-  test('the car flies over a stable Earth and stops under braking at zoom '+zoom, {skip}, async t=>{
-    const view=await setup(t)
-    const {flight,rig,update,u,surfaceHit}=view
-    for (const aspect of [390/844,16/9]) {
-      flight.reset()
-      rig.select(0,true)
-      rig.dolly(zoom)
-      update(2,aspect)
-      const aim=new Vector2(.15,-.26)
-      function groundPoint() {
-        const hit=new Vector3()
-        assert.ok(surfaceHit(aim,u,hit))
-        return hit.applyMatrix3(u.earthBasis.value)
-      }
-      const ground=groundPoint(), sun=u.sun.value.clone()
-      const advance=(seconds,controls)=>{
-        for(let i=0;i<seconds*60;i++) {
-          flight.update(1/60,controls)
-          update(1/60,aspect)
-          assert.ok(ground.distanceTo(groundPoint())<1e-8,'terrain remains under the cursor')
-          assert.ok(sun.distanceTo(u.sun.value)<1e-8,'the terminator stays put')
-        }
-        return projectedCar(view,aspect).origin
-      }
-      const start=projectedCar(view,aspect).origin
-      const coast=advance(2)
-      const fast=advance(2,{boost:true})
-      assert.ok(start.distanceTo(coast)>.035,'cruising should be visible')
-      assert.ok(coast.distanceTo(fast)>2*start.distanceTo(coast),'boost increases map motion')
-      const right=advance(1,{turn:1})
-      const left=advance(1,{turn:-1})
-      assert.ok(fast.cross(right)>.08*fast.length(),'turning right changes the projected position')
-      assert.ok(right.cross(left)<-.05*right.length(),'turning left reverses the turn')
-      advance(2,{pitch:-1})
-      const stopped=advance(6,{throttle:-1})
-      assert.ok(flight.speed<1e-6)
-      const idle=advance(2)
-      assert.ok(stopped.distanceTo(idle)<1e-7,'no motion from a timer at rest')
-      assert.ok(flight.distance>50 && flight.worldRotation.angleTo(rig.mapFrame)>.001)
-      rig.drag(200,0)
-      update(2,aspect)
-      assert.ok(ground.distanceTo(groundPoint())>.01,'manual inspection still rotates the globe')
-      rig.dolly(-10000)
-      update(2,aspect)
-      assert.equal(rig.mapLock,0)
-      assert.equal(u.heightKm.value,flight.altitude)
-    }
-  })
-}
+test('the zoom shortcut matches the wheel limit and preserves manual orbit, boost and bank', {skip},async t=>{
+  const {rig,flight,body,update}=await setup(t)
+  const wheel=new Rig(new PerspectiveCamera())
+  rig.toggleGlobe()
+  wheel.dolly(10000)
+  for (let i=0;i<200;i++) {
+    flight.update(1/60,{turn:-1,roll:1,pitch:-.2,boost:true})
+    rig.drag(2,-1)
+    wheel.drag(2,-1)
+    update(1/60,1.5)
+    wheel.update(1/60,flight,body,1.5)
+    assert.ok(wheel.camera.matrixWorld.equals(rig.camera.matrixWorld))
+    assert.ok(wheel.sky.equals(rig.sky))
+    assert.equal(wheel.pullback,rig.pullback)
+  }
+})
 
 test('cockpit zoom stays local and the overview button switches to an exterior camera', {skip}, async t=>{
   const view=await setup(t)
@@ -269,7 +216,7 @@ test('an intermediate zoom crosses repeated full turns without flipping either c
   const {flight,rig,update}=view
   rig.dolly(690)
   update(2,16/9)
-  assert.ok(rig.mapLock>0 && rig.mapLock<1)
+  assert.ok(rig.pullback>0 && rig.pullback<1)
   for (let i=0;i<600;i++) {
     const sky=rig.sky.clone(), pose=rig.camera.quaternion.clone()
     rig.drag(4,0)
@@ -279,8 +226,7 @@ test('an intermediate zoom crosses repeated full turns without flipping either c
   }
   rig.dolly(-10000)
   update(2,16/9)
-  assert.equal(rig.mapLock,0)
-  assert.equal(rig.globe,0)
+  assert.equal(rig.pullback,0)
 })
 
 test('instant reset restores the original orbit and projection after a globe view', {skip}, async t=>{
@@ -294,7 +240,7 @@ test('instant reset restores the original orbit and projection after a globe vie
   rig.toggleGlobe()
   rig.drag(-185,90)
   update(2,16/9)
-  checkGlobe(view,16/9)
+  assert.ok(u.heightKm.value>flight.altitude)
   rig.select(0,true)
   update(0,16/9)
   assert.ok(flight.rotation.equals(initialRotation))

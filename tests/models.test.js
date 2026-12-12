@@ -35,7 +35,7 @@ for (const [id, file] of models) {
     const context = new Proxy({}, { get: () => () => context })
     globalThis.document = { createElement: () => ({ getContext: () => context }) }
     t.after(() => { delete globalThis.document })
-    const { Vehicle } = await import('../src/vehicle.js')
+    const { Vehicle, paints } = await import('../src/vehicle.js')
     const { Reentry } = await import('../src/reentry.js')
     const car = new Vehicle(await loadModel(file), id)
     function vehicleTriangles() {
@@ -49,6 +49,24 @@ for (const [id, file] of models) {
     }
     const intact=vehicleTriangles()
     const entry = new Reentry(car, false)
+    assert.ok(car.paintwork.isMeshPhysicalMaterial)
+    for (const [index, [,hex,metal,rough,coat]] of paints.entries()) {
+      car.paint(index)
+      const body = car.paintwork
+      assert.deepEqual([body.color.getHex(),body.metalness,body.roughness,body.clearcoatRoughness],
+        [hex,metal,rough,coat])
+      assert.ok(body.clearcoat>0 && coat<rough)
+    }
+    car.paint(0)
+    const program = {
+      vertexShader:'#include <begin_vertex>\n#include <project_vertex>',
+      fragmentShader:'#include <lights_physical_fragment>\n#include <opaque_fragment>',
+      uniforms:{},
+    }
+    car.paintwork.onBeforeCompile(program)
+    assert.match(program.fragmentShader,/texture\(metallicGrain,/)
+    assert.ok(program.uniforms.metallicGrain.value.isData3DTexture)
+    assert.equal(program.uniforms.entryHeat,entry.uniforms.heat)
     assert.equal(entry.fire.mesh.visible,false)
     assert.equal(entry.fire.mesh.geometry.instanceCount,entry.fire.sites.length)
     assert.ok(entry.parts.every(part=>entry.fire.sites.some(site=>site.part===part)))

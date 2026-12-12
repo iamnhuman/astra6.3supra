@@ -60,7 +60,7 @@ nav {position:relative; display:flex; align-items:center; gap:clamp(7px,.78vw,14
   font: 600 clamp(57px,4.85vw,84px)/1 'Space Grotesk',sans-serif;
   letter-spacing:-.065em; transform:skew(-8deg); font-variant-numeric:tabular-nums;
 }
-.reading small {font-weight:600; font-size:clamp(14px,1.1vw,19px); color:#e6eef9}
+.reading small {font-weight:600; font-size:clamp(14px,1.1vw,19px); color:#e6eef9; white-space:nowrap}
 #tach {display:flex; gap:2.5px; height:11px; transform:skewX(-18deg); margin-left:2px}
 #tach i {flex:1; background:#e9f6ff47}
 #tach i.lit {background:#ffffff; box-shadow:0 0 8px #abc7ff55}
@@ -93,6 +93,7 @@ kbd.pressed {background:var(--warm); border-color:var(--warm);color:#080d16}
 #cameraList button,.menu button {display:flex; width:100%; align-items:center; justify-content:space-between; padding:11px 13px; font-size:14px; font-weight:600; border-radius:10px}
 #cameraList button[aria-pressed=true] {color:var(--warm)}
 #cameraList button[aria-pressed=true]::after {content:''; width:7px; height:7px; background:currentColor; border-radius:50%}
+#cameraList button[aria-keyshortcuts="Z"]::after {content:'Z'; color:#c3cfdf; font:600 13px monospace}
 #panel {width:min(425px,92vw); max-height:88dvh; overflow:auto; padding:32px; touch-action:pan-y; scrollbar-width:thin}
 #panel::backdrop {background:#02070f73; backdrop-filter:blur(7px)}
 #close {position:absolute; right:20px; top:20px; width:35px; height:35px}
@@ -258,7 +259,8 @@ body:has(#entry:not([hidden])) #notice {opacity:0}
 #options .label {margin-top:19px}
 
 #battle[aria-pressed=true] {color:#98ecff; background:#113e55a8; border-color:#9ae9ffbd; box-shadow:0 0 20px #49d9ff30}
-#battle:disabled,#camera:disabled {opacity:.48; cursor:default}
+#satellites[aria-pressed=true] {color:#ffb27d; background:#542e1db0; border-color:#ffab73bd; box-shadow:0 0 20px #ff813e27}
+#battle:disabled,#camera:disabled,#satellites:disabled {opacity:.48; cursor:default}
 #space.aiming {cursor:none}
 #reticle {
   position:absolute; transform:translate(-50%,-50%); width:46px; height:46px;
@@ -288,7 +290,7 @@ body:has(#entry:not([hidden])) #notice {opacity:0}
 }
 #hud:has(#cameraList:not([hidden])) #weapon {visibility:hidden}
 #combatMode {color:#9ceaff}
-@media(max-width:960px) and (min-width:801px) {
+@media(max-width:1080px) and (min-width:801px) {
   #compass {width:208px; left:41%}
 }
 @media(max-width:800px) {
@@ -302,8 +304,9 @@ body:has(#entry:not([hidden])) #notice {opacity:0}
   :root {--tool:33px; --edge:11px}
   .brand img {width:96px}
 }
-@media(max-width:326px){
-  .brand img {width:85px}
-  :root {--tool:32px}
+@media(max-width:350px){
+  .brand img {width:79px}
+  :root {--tool:32px; --edge:9px}
+  .tools {gap:3px}
 }
 @media(pointer:coarse){#fire kbd {display:none}}

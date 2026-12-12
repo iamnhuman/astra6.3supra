@@ -139,49 +139,72 @@ function satelliteStrike(ctx) {
 
 export class FlightAudio {
   constructor() {
-    this.enabled = false
+    this.enabled = true
     this.paused = false
+    this.output = false
     this.spool = 0
   }
 
-  async setEnabled(enabled) {
-    this.enabled = enabled
-    clearTimeout(this.suspendTimer)
-    if (!enabled) {
-      this.stopEffects()
-      if (this.ctx) this.fade(false)
-      return false
-    }
+  get audible() {
+    return this.enabled && !this.paused && !!this.ctx &&
+      (!this.ctx.state || this.ctx.state === 'running')
+  }
+
+  // Called at launch and synchronously in input handlers. A browser can
+  // leave resume() pending until a gesture, so never wait on a prior try
+  // or let its completion change the user's sound preference.
+  start() {
+    if (!this.enabled || this.paused || (this.output && this.audible)) return this.enabled
     try {
       if (!this.ctx) {
-        this.ctx = new AudioContext()
+        const Context = globalThis.AudioContext || globalThis.webkitAudioContext
+        this.ctx = new Context()
         this.build()
       }
-      await this.ctx.resume()
-      this.fade(this.enabled && !this.paused)
-      return this.enabled
-    } catch {
-      this.ctx?.close().catch(() => {})
+      if (!this.output) this.fade(true)
+      this.ctx.resume().catch(() => {})
+    } catch (error) {
+      if (error.name === 'NotAllowedError') return this.enabled
+      this.ctx?.close?.().catch(() => {})
       this.ctx = null
+      this.output = false
       this.enabled = false
-      return false
     }
+    return this.enabled
+  }
+
+  setEnabled(enabled) {
+    this.enabled = enabled
+    if (enabled) return this.start()
+    this.stopEffects()
+    if (this.ctx) this.fade(false)
+    return false
   }
 
   setPaused(paused) {
     if (this.paused === paused) return
     this.paused = paused
-    if (paused) this.stopEffects()
-    if (!this.enabled || !this.ctx) return
-    if (!paused) this.ctx.resume().catch(() => {})
-    this.fade(!paused)
+    if (!paused) return this.start()
+    this.stopEffects()
+    if (this.ctx) this.fade(false)
   }
 
   fade(audible) {
     clearTimeout(this.suspendTimer)
-    this.master.gain.setTargetAtTime(audible ? 0.78 : 0, this.ctx.currentTime, audible ? 0.16 : 0.045)
+    this.output = audible
+    const ctx = this.ctx, volume = this.master.gain
+    if (!audible && ctx.state && ctx.state !== 'running') {
+      // The audio clock is frozen. Cancel the queued fade-in before a
+      // pending unlock can make even the beginning of it audible.
+      volume.cancelScheduledValues(0)
+      volume.value = 0
+    } else {
+      volume.setTargetAtTime(audible ? 0.78 : 0, ctx.currentTime, audible ? 0.16 : 0.045)
+    }
     if (!audible) {
-      this.suspendTimer = setTimeout(() => this.ctx?.suspend().catch(() => {}), 400)
+      this.suspendTimer = setTimeout(() => {
+        if (this.ctx === ctx && !this.output) ctx.suspend().catch(() => {})
+      }, 400)
     }
   }
 
@@ -286,7 +309,7 @@ export class FlightAudio {
   }
 
   impact(speed) {
-    if (!this.enabled || this.paused || !this.ctx || !Number.isFinite(speed)) return
+    if (!this.audible || !Number.isFinite(speed)) return
     const force = Math.sqrt(Math.min(1,Math.max(0,speed/30)))
     this.playCue('impactCue',this.impactBuffer,0,false,.28+.72*force,.89+.21*force)
   }
@@ -320,7 +343,7 @@ export class FlightAudio {
   }
 
   battle(time,seed,focus=0,age=0) {
-    if (!this.enabled || this.paused || !this.ctx) return
+    if (!this.audible) return
     const now=this.ctx.currentTime
     if (age>0) {
       // Keep the first attack audible at low frame rates.
@@ -346,7 +369,7 @@ export class FlightAudio {
   // Keep all envelopes on the simulation clock so pausing, resetting or
   // joining mid-descent never leaves a delayed impact queued in Web Audio.
   entry({ burnTime = 0, heat = 0, breakup = 0 }, now) {
-    if (!burnTime && !this.entering) return
+    if (!this.audible || (!burnTime && !this.entering)) return
     if (!burnTime) {
       this.entering = false
       this.spool = 0
@@ -402,7 +425,7 @@ export class FlightAudio {
   }
 
   update(flight, cockpit) {
-    if (!this.enabled || this.paused || !this.ctx) return
+    if (!this.audible) return
     const now = this.ctx.currentTime
     const dt = now - this.lastUpdate
     if (dt < 0.02) return

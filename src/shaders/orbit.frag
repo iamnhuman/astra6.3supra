@@ -7,7 +7,7 @@ uniform sampler2D daylight, cityLights, terrain, clouds, oceans, milkyWay, lunar
 uniform highp sampler3D vapor;
 uniform mat3 skyBasis, earthBasis, celestialBasis;
 uniform vec2 extent;
-uniform vec3 sun, moon;
+uniform vec3 sun, moon, surfaceSun;
 uniform float heightKm, clockTime, cloudPhase;
 uniform bool probe, fineDetail;
 uniform sampler2D regionDay, regionNight;
@@ -118,6 +118,59 @@ float bulk(vec3 bands) {
     return dot(bands,vec3(.28,.46,.26));
 }
 
+#ifndef FRACTURE
+uniform sampler2D cloudRelief;
+uniform float reliefMix;
+
+// Retain the observed brightness at the final output resolution. The
+// volume supplies the long light paths and self-shadowing. Sampling only
+// that buffer would lose the fine filaments on the sunlit tops.
+vec4 cloudTops(vec4 volume, vec3 ground, vec3 view, vec3 sunward,
+               vec3 ambient, vec3 direct, float mu, float pixel) {
+    float local = weatherMix*step(.84,ground.z)
+                * (1.-smoothstep(1450.,1840.,EARTH*length(ground.xy)))
+                * smoothstep(.22,.59,mu)*(1.-smoothstep(1.75,4.2,pixel));
+    if (local<.001) return volume;
+    vec2 p = EARTH*ground.xy+vec2(-.014,.004)*clockTime;
+    vec2 slope = -view.xy/max(.20,mu);
+    float texels = float(textureSize(weatherRegion,0).x)/WEATHER_SPAN;
+    float lod = log2(max(1.,pixel*texels));
+    // A broad classification avoids displacing adjacent samples onto
+    // opposite sides of a bank. High ice drifts faster and farther up.
+    // Keep its detail in the dedicated cirrus pass to avoid a second outline.
+    vec3 bank = textureLod(weatherRegion,.5+(p+3.*slope)/WEATHER_SPAN,3.+lod).rgb;
+    float ice = smoothstep(.082,.29,.5*(bank.g+bank.b)-bank.r);
+    float top = 1.56+2.08*bulk(bank);
+    vec2 summit = p+top*slope;
+    vec2 st = .5+summit/WEATHER_SPAN;
+    float measured = bulk(textureLod(weatherRegion,st,lod).rgb);
+    float broad = bulk(textureLod(weatherRegion,st,lod+1.83).rgb);
+    float contrast = clamp(measured-broad,-.32,.32);
+    vec2 stepSun = sunward.xy*(max(1.36,1.67*pixel)/WEATHER_SPAN);
+    float front = bulk(textureLod(weatherRegion,st+stepSun,lod+.48).rgb);
+    float back = bulk(textureLod(weatherRegion,st-stepSun,lod+.48).rgb);
+    float relief = 0.;
+    if (fineDetail && pixel<1.18 && reliefMix>0.) {
+        vec2 flow = mat2(.83,-.56,.56,.83)*(summit+vec2(.22,-.11)*top);
+        float level = log2(max(1.,pixel*(1024./368.)));
+        relief = (textureLod(cloudRelief,flow/368.,level).r-.5)
+                * reliefMix*(1.-smoothstep(.36,1.18,pixel));
+    }
+    // Preserve the ocean gaps and translucent edges. The measured residual
+    // changes extinction only within an existing cloud, never in open sky.
+    float water = clamp(measured+.14*relief*smoothstep(.055,.38,broad),0.,1.);
+    float tau = (.58+2.36*water)*water*inversesqrt(max(.32,mu));
+    float coverage = 1.-exp(-tau);
+    float influence = local*(.39+.26*mu)*(1.-.9*ice);
+    float alpha = mix(volume.a,coverage,influence);
+    float flank = clamp(.64*(back-front)+.38*contrast+.21*relief,-.32,.34);
+    float illumination = (.44+.62*water+flank*(1.-.54*ice));
+    vec3 topLight = direct*illumination + ambient*(.45+.16*water);
+    vec3 radiance = mix(volume.rgb,topLight*coverage,influence);
+    return vec4(radiance,alpha);
+}
+#endif
+
 // The far view resolves weather fronts but no individual towers. Shade
 // their relief in geographic coordinates, including across the date line.
 vec4 distantCloud(vec3 p, vec3 land, vec3 tangent, Weather w, float noon,
@@ -166,7 +219,8 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
             float phase = inversesqrt(1.27-1.13*clamp(dot(dir,light),-1.,1.));
             float forward = .077*phase*phase*phase;
             vec3 scatter = direct*(1.03+forward)*air.r+ambient*air.g;
-            closeColor = vec4(scatter,air.b);
+            closeColor = cloudTops(vec4(scatter,air.b),up,weatherFrame*dir,tangent,
+                                   ambient,direct,mu,pixel);
             shadow = air.a;
             if (farView<=0.) return closeColor;
         }
@@ -285,7 +339,7 @@ vec3 planetAt(vec3 n, vec3 ray, float h, float inner, float sunAngle) {
     vec2 uv = sphereUv(local);
     float face = clamp(-dot(ray,n),0.,1.);
     float horizon = pow(1.-face,4.);
-    vec3 light = normalize(sun + vec3(.0,.315,.0));
+    vec3 light = surfaceSun;
     float noon = dot(n,light);
     float day = smoothstep(-.095,.13,noon);
 
@@ -358,20 +412,22 @@ vec3 planet(vec3 ray, float h, float inner, float sunAngle) {
 
 vec3 environment(vec3 ray) {
     // Broad reflected light from the limb, and thin highlights along hard edges.
-    vec3 result = vec3(.042,.063,.108);
+    vec3 result = vec3(.013,.022,.046);
     float h = 1. + heightKm/EARTH;
     float line = ray.y + sqrt(1. - 1./(h*h));
     if(line < 0.) {
         float intersection = h*h*(ray.y*ray.y-1.) + 1.;
-        result = vec3(.075,.151,.266) + planet(ray,h,intersection,distance(ray,sun))*1.42;
+        result = vec3(.028,.072,.142) + planet(ray,h,intersection,distance(ray,sun))*1.26;
     }
-    result += vec3(.48,.86,1.48) * exp(-abs(line)*19.);
-    float az = atan(ray.z,ray.x);
-    float strip = ray.y - .455 + .27*sin(az+.64);
-    result += vec3(3.3,3.8,4.9)*exp(-abs(strip)*34.) * smoothstep(-1.,.85,ray.x);
-    result += vec3(.65,.81,1.1) * exp(-abs(ray.y-.83)*8.);
-    result += vec3(2.4,2.25,2.05) * exp(-abs(ray.y-.15)*27.)*smoothstep(.25,.9,ray.z);
-    result += solar*7.*pow(max(0.,dot(sun,ray)),119.);
+    result += vec3(.49,.93,1.67) * exp(-abs(line)*27.);
+    // A long highlight traces the curvature across the fenders and doors.
+    // Leave a dark sky between it and the cooler roof bounce.
+    float strip = dot(ray,vec3(.156,1.,.22))-.465;
+    float card = exp(-strip*strip*375.)*smoothstep(-.84,.89,ray.x);
+    result += vec3(2.15,2.51,3.02)*card;
+    result += vec3(.24,.30,.42)*exp(-abs(ray.y-.83)*12.);
+    result += vec3(1.26,1.19,1.11)*exp(-abs(ray.y-.15)*37.)*smoothstep(.28,.91,ray.z);
+    result += solar*4.5*pow(max(0.,dot(sun,ray)),148.);
     return result;
 }
 

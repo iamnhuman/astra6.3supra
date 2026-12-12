@@ -5,7 +5,7 @@ import { Flight } from '../src/flight.js'
 import { Rig } from '../src/camera.js'
 import { Satellites } from '../src/satellites.js'
 
-function setup(view=0,aspect=16/9,reduced=false) {
+function setup(view=0,aspect=16/9,reduced=false,enabled=true) {
   const camera = new PerspectiveCamera(33,aspect,.024,200)
   const scene = new Scene(), flight = new Flight(), car = new Group()
   const previous = globalThis.matchMedia
@@ -15,6 +15,7 @@ function setup(view=0,aspect=16/9,reduced=false) {
   else delete globalThis.matchMedia
   rig.select(view,true)
   const system = new Satellites(scene,aspect<1)
+  if (enabled) system.setEnabled(true)
   function step(dt,controls={}) {
     flight.update(dt,system.guide(flight,controls))
     car.quaternion.copy(flight.rotation)
@@ -41,7 +42,29 @@ function instances(field) {
   return matrices
 }
 
-test('the initial orbit and chase views contain a dense instanced field in both orientations',()=>{
+test('a new flight starts without stations, guidance, impacts or field allocation',()=>{
+  const {system,scene,flight,step,camera}=setup(1,16/9,false,false)
+  assert.equal(system.enabled,false)
+  assert.equal(system.intercept(flight),false)
+  const controls={throttle:0}
+  assert.equal(system.guide(flight,controls),controls)
+  assert.equal(system.pick(new Vector2(),camera),null)
+  for (let i=0;i<60;i++) assert.equal(step(.1),null)
+  assert.equal(system.count,0)
+  assert.equal(system.shotCount,0)
+  assert.equal(scene.children.length,0)
+  assert.equal(system.field,null)
+  assert.deepEqual(system.origin,flight.displacement.clone().multiplyScalar(1.6))
+  // The relay has already passed. Enabling mid-flight must not sweep
+  // the entire track since launch or replay that missed collision.
+  system.setEnabled(true)
+  const field=system.field
+  assert.ok(field.visible.length>0)
+  assert.equal(step(.01),null)
+  assert.equal(field.removed.size,0)
+})
+
+test('enabled orbit and chase views contain a dense instanced field in both orientations',()=>{
   for (const view of [0,1]) for (const aspect of [16/9,1,390/844]) {
     const {field,camera,step,flight} = setup(view,aspect)
     const visible=instances(field).filter(m=>{
@@ -74,38 +97,102 @@ function projections({system,field,camera}) {
   return result
 }
 
-test('the overview moves the Supra across a fixed constellation under thrust, pitch and turns',()=>{
-  for(const aspect of [16/9,390/844]) {
-    const sim=setup(0,aspect)
-    const {system,rig,step,camera,car}=sim
-    rig.toggleGlobe()
-    for(let i=0;i<60;i++) step(1/30)
-    assert.equal(rig.mapLock,1)
-    const before=projections(sim), start=car.position.clone().project(camera)
-    assert.ok(before.size>8)
-    for(const controls of [{throttle:1,boost:true},{turn:1},{pitch:1},{throttle:-1}]) {
-      for(let i=0;i<36;i++) step(1/30,controls)
-      const after=projections(sim)
-      for(const [id,p] of before) {
-        if(system.field.removed.has(id)) continue
-        assert.ok(after.has(id))
-        assert.ok(after.get(id).distanceTo(p)<1e-6)
+test('disabling hides debris, drops assistance and invalidates pulses without restoring stations',()=>{
+  const sim=setup(1)
+  const {system,field,camera,flight,step}=sim
+  const contacts=[]
+  for (const [id,p] of projections(sim)) {
+    const hit=system.pick(p,camera)
+    if (hit?.site.id===id) contacts.push(hit)
+    if (contacts.length===2) break
+  }
+  const [hit,delayed]=contacts
+  assert.ok(hit && delayed)
+  assert.ok(system.strike(hit))
+  assert.ok(system.sparks.lines.visible && system.wrecks[0].group.visible)
+  assert.ok(system.intercept(flight))
+  system.setEnabled(false)
+  assert.equal(system.target,null)
+  assert.equal(system.intercept(flight),false)
+  assert.equal(system.pick(new Vector2(),camera),null)
+  assert.equal(field.visible.length,0)
+  assert.ok(field.batches.every(b=>!b.visible && !b.count))
+  assert.ok(!system.sparks.lines.visible && !system.sparks.flash.visible)
+  assert.ok(!system.wrecks[0].group.visible)
+  assert.equal(system.strike(delayed),false)
+
+  system.setEnabled(true)
+  assert.equal(system.strike(delayed),false)
+  assert.equal(system.shotCount,1)
+  assert.ok(field.removed.has(hit.site.id))
+  assert.ok(!field.visible.includes(hit.site))
+  assert.ok(field.visible.includes(delayed.site))
+  const grid=field.grid.clone()
+  system.setEnabled(false)
+  for (let i=0;i<50;i++) assert.equal(step(.1),null)
+  assert.deepEqual(field.grid,grid)
+  assert.equal(field.visible.length,0)
+  assert.deepEqual(system.origin,flight.displacement.clone().multiplyScalar(1.6))
+  flight.reset()
+  step(0)
+  assert.equal(system.enabled,false)
+  assert.equal(system.shotCount,0)
+  assert.equal(field.removed.size,0)
+  system.setEnabled(true)
+  system.reset()
+  step(0)
+  assert.equal(system.enabled,true)
+  assert.ok(field.visible.some(site=>site.id===hit.site.id))
+})
+
+test('zoom changes the projection while leaving satellite poses, ramming and flight in one world',()=>{
+  for (const aspect of [16/9,390/844]) {
+    const normal=setup(1,aspect), changing=setup(1,aspect)
+    const {rig,system,field}=changing
+    const m = new Matrix4(), expected = new Matrix4()
+    let compared = 0
+    for (const [frames,delta,controls] of [
+      [120,10000,{}], [24,-640,{boost:true}], [30,500,{turn:1}],
+      [24,10000,{pitch:1}], [45,-10000,{throttle:-1}],
+    ]) {
+      rig.dolly(delta)
+      for (let i=0;i<frames;i++) {
+        const hit=normal.step(1/30,controls)
+        assert.deepEqual(changing.step(1/30,controls),hit)
+        assert.deepEqual(system.origin,normal.system.origin)
+        assert.deepEqual(field.removed,normal.field.removed)
+      }
+      assert.ok(field.removed.has('relay'))
+      const base=projections(normal)
+      const altered=projections(changing)
+      for (const site of field.visible) {
+        site.batch.getMatrixAt(site.instanceIndex,m)
+        expected.makeRotationFromQuaternion(site.pose).setPosition(system.toLocal(site.anchor.clone()))
+        assert.ok(m.elements.every((n,i)=>Math.abs(n-expected.elements[i])<5e-5))
+        const p=altered.get(site.id), q=base.get(site.id)
+        if (p && q && p.distanceTo(q)>.005) compared++
+      }
+      // The wreck follows the same integrated translation through zooms,
+      // regardless of the random impulses applied to its individual panels.
+      const wreck=system.wrecks[0], other=normal.system.wrecks[0]
+      if (other.age<2.7) {
+        assert.deepEqual(wreck.group.position,other.group.position)
+        assert.equal(wreck.age,other.age)
+        assert.ok(wreck.group.visible && other.group.visible)
       }
     }
-    assert.ok(car.position.clone().project(camera).distanceTo(start)>.1)
-    rig.toggleGlobe()
-    for(let i=0;i<60;i++) step(1/30)
-    assert.equal(system.locked,false)
-    assert.ok(projections(sim).size>5)
+    assert.ok(compared>3)
+    assert.equal(system.intercept(changing.flight),normal.system.intercept(normal.flight))
+    assert.equal(system.target?.id,normal.system.target?.id)
   }
 })
 
-test('near and distant laser contacts use the rendered triangles from chase and overview',()=>{
-  for(const overview of [false,true]) {
+test('near and distant laser contacts use the rendered triangles while zoomed in and out',()=>{
+  for(const zoomed of [false,true]) {
     const sim=setup(1)
     const {system,rig,camera,field,step}=sim
-    if(overview) {
-      rig.toggleGlobe()
+    if(zoomed) {
+      rig.dolly(10000)
       for(let i=0;i<60;i++) step(1/30,{turn:1})
     }
     for(const distant of [false,true]) {
