@@ -10,6 +10,7 @@ import fragmentShader from './shaders/orbit.frag?raw'
 import { SurfaceDamage } from './damage.js'
 import { flowVolume } from './cloud-volume.js'
 import { RegionMaps, routes } from './regions.js'
+import { WeatherMaps } from './weather.js'
 
 const { degToRad } = MathUtils
 const Y = new Vector3(0,1,0)
@@ -84,9 +85,10 @@ function mapFrame(lat, lon) {
 export class Space {
   constructor(scene, renderer, maps, hdr, small = false) {
     this.regions = new RegionMaps(small)
+    this.weather = new WeatherMaps(small)
     this.damage = new SurfaceDamage()
     this.uniforms = {
-      ...this.damage.uniforms, ...this.regions.uniforms, fineDetail:V(!small),
+      ...this.damage.uniforms, ...this.regions.uniforms, ...this.weather.uniforms, fineDetail:V(!small),
       splitTime:V(-1), splitSeed:V(0),
       ...maps, vapor:V(flowVolume()), skyBasis:V(new Matrix3()), earthBasis:V(new Matrix3()), celestialBasis:V(new Matrix3()),
       extent:V(new Vector2()), sun:V(new Vector3()), moon:V(new Vector3()),
@@ -144,6 +146,7 @@ export class Space {
   choose(i) {
     this.location = i
     const route = routes[i]
+    this.weather.choose(route)
     this.regions.choose(route)
     this.uniforms.cloudPhase.value = route.drift
     this.uniforms.heightKm.value = 420
@@ -158,6 +161,7 @@ export class Space {
 
   update(flight, rig, aspect, dt = 0) {
     this.regions.update(dt)
+    this.weather.update(dt)
     const u = this.uniforms
     const inv = q.copy(flight.worldRotation).invert()
     u.celestialBasis.value.setFromMatrix4(m.makeRotationFromQuaternion(inv).premultiply(

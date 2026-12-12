@@ -40,3 +40,23 @@ usa-night.jpg    VIIRS_Black_Marble        -90,30,-58,54    4096x3072
 Blue Marble — NASA Earth Observatory, Reto Stöckli and collaborators.
 Black Marble — NASA Earth Observatory, Suomi NPP VIIRS data.
 In-game lighting, cloud cover and city patterns are artistic simulations.
+
+Cloud structure — NOAA-20 VIIRS, corrected reflectance (M11, I2, I1).
+We acknowledge the use of imagery provided by NASA's Global Imagery
+Browse Services (GIBS), part of NASA's Earth Science Data and Information
+System (ESDIS). Instrument data from the joint NASA/NOAA NOAA-20 mission.
+https://gis.earthdata.nasa.gov/portal/home/item.html?id=459c7b8e5dc646ebb5cfbfdaea1fa559
+
+GIBS WMS endpoint and coordinate order as above. The layer name is
+VIIRS_NOAA20_CorrectedReflectance_BandsM11-I2-I1. Original WMS JPEG
+responses at 4096 x 4096 and 2048 x 2048 (-2k) with identical bounds.
+
+Filename stem    Date        West,South,East,North     Game route
+weather-north    2025-10-16  -167,13,-123,49           Japan
+weather-trades   2025-10-10  -149,-48,-105,-12         Italy
+weather-front    2025-11-06  -149,-48,-105,-12         USA
+
+These are Pacific Ocean scenes projected into the simulation at the
+route origins. The shader uses the band values to approximate cloud
+optical depth and ice content, with simulated heights and lighting.
+They do not represent observations of weather at the route locations.

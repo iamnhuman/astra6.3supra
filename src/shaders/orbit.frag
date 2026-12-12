@@ -64,12 +64,17 @@ vec3 space(vec3 ray, float sunAngle) {
     return sky;
 }
 
-// All lengths in the cloud field are kilometres. Only large-scale weather
-// comes from the satellite map. Never magnify its pixels into cloud edges.
+// World positions in km. The active route has one 4000 km observation
+// in a fixed tangent frame. Both decks follow the globe, even when banked.
+uniform sampler2D weatherRegion;
+uniform mat3 weatherFrame;
+uniform float weatherMix;
+const float WEATHER_SPAN = 4000.;
+
 vec3 cloudPoint(vec3 ray, float h, float inner, float km) {
     float r = 1.+km/EARTH;
     float t = -h*ray.y - sqrt(max(0.,inner+(r-1.)*(r+1.)));
-    return earthBasis*((vec3(0.,h,0.)+ray*t)*EARTH);
+    return earthBasis*((vec3(0.,h,0.)+ray*t)*(EARTH/r));
 }
 
 vec4 field(vec3 km, float period, float footprint) {
@@ -77,81 +82,160 @@ vec4 field(vec3 km, float period, float footprint) {
     return textureLod(vapor,km/period,lod);
 }
 
-// A rounded bank with a flatter base. The cellular component breaks the
-// underside into tufts. Suppress small features below the pixel footprint.
-float waterContent(vec4 cells, float weather, float level, float detail) {
-    float billow = .42*(cells.r-.5)+.48*(cells.a-.5)+.17*(cells.b-.5);
-    float edge = level-.33;
-    float falloff = .74*edge*edge+.14*(1.-smoothstep(0.,.19,level));
-    return smoothstep(-.06,.235,weather+billow+detail-falloff);
+// Convert relative brightness to vertical optical thickness. The GIBS
+// channels are display stretches, so this is an artistic transfer curve.
+float thickness(float x) {
+    float q = clamp((x-.066)*1.085,0.,1.);
+    float q2 = q*q;
+    return q2*(1.23+2.8*q2*q);
 }
 
-// Integrate extinction towards the ground. Every sample sees a different
-// altitude and a different section of the cloud, including in banked views.
+struct Footprint {
+    vec2 dx;
+    vec2 dy;
+    float blend;
+    vec2 globalDepth;
+};
+
+// M11/I2/I1 are packed as RGB. Visible and near-IR give the fine contours.
+// A deficit in shortwave IR is a cue for ice, not a measured cloud height.
+// Split the column's optical depth; never paint the same white cloud twice.
+vec2 decks(vec2 km, Footprint fp, float blur) {
+    if (fp.blend<=0.) return fp.globalDepth;
+    vec2 uv = .5+km/WEATHER_SPAN;
+    vec3 bands = textureGrad(weatherRegion,uv,fp.dx*blur,fp.dy*blur).rgb;
+    float visible = dot(bands.gb,vec2(.37,.63));
+    float deficit = visible-bands.r;
+    float anvil = smoothstep(.113,.241,deficit);
+    float veil = smoothstep(.053,.148,deficit)*(1.-smoothstep(.24,.65,visible));
+    float high = clamp(anvil*.93+veil*.78,0.,.96);
+    vec2 depth = vec2(1.-high,high)*thickness(visible);
+    return mix(fp.globalDepth,depth,fp.blend);
+}
+
+// Elsewhere use the global observed weather at its own resolution. Distort
+// only the edges, preserving clear ocean and the direction of the fronts.
+vec2 globalDecks(vec3 pos, float pixel) {
+    vec4 wind = field(pos+clockTime*vec3(.014,0.,.003),318.,pixel);
+    vec3 flow = pos+13.*(wind.brg-.5);
+    vec2 uv = sphereUv(normalize(flow));
+    uv.x += cloudPhase+clockTime*.00000049;
+    uv.y = clamp(uv.y,.002,.998);
+    float lod = log2(max(1.,pixel*float(textureSize(clouds,0).x)/(PI2*EARTH)));
+    float map = textureLod(clouds,uv,lod).r;
+    vec4 curl = field(flow.zxy*vec3(.71,1.35,1.),71.,pixel);
+    float edge = map*(1.-map);
+    float cover = map+edge*(.71+.81*(wind.g-.5)+.91*(curl.b-.5));
+    float high = .56*smoothstep(.34,.82,wind.r);
+    return thickness(cover)*vec2(1.-high,high);
+}
+
+// Integrate the optical depth between the surface and the sun. The same
+// samples drive the on-water shadow, including gaps in a broken cloud deck.
+float cloudShadow(vec2 ground, vec2 sunSlope, vec2 wind, Footprint fp, float noon, bool fine) {
+    if (noon<=0. || probe) return 0.;
+    vec2 middle = ground+2.05*sunSlope+wind;
+    float low;
+    if (fine) {
+        low = .58*decks(middle-.61*sunSlope,fp,1.47).x
+             +.42*decks(middle+.69*sunSlope,fp,1.68).x;
+    } else {
+        low = decks(middle,fp,1.75).x;
+    }
+    float high = decks(ground+9.2*sunSlope+wind*2.34,fp,2.1).y;
+    return (1.-exp(-(low+.72*high)/max(.26,noon)))*smoothstep(0.,.19,noon);
+}
+
 vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
                 float inner, float pixel, bool fine, out float shadow) {
-    vec3 dir = earthBasis*ray;
-    vec3 centre = splitTime>=0. ? local*(EARTH+3.6) : cloudPoint(ray,h,inner,3.6);
-    vec3 normal = normalize(centre);
-    vec2 weatherUV = sphereUv(normal)+vec2(cloudPhase+clockTime*.000001,0.);
-    float mapWidth = float(textureSize(clouds,0).x);
-    float lod = log2(max(1.,mapWidth*max(74.,pixel)/(PI2*EARTH)));
-    float weatherMap = textureLod(clouds,vec2(weatherUV.x,clamp(weatherUV.y,.01,.99)),lod).r;
-    // Start with the weather fronts, then curl the banks using two
-    // independently oriented scales of continuous 3-D turbulence.
-    vec3 wind = clockTime*vec3(.034,.008,-.015);
-    vec4 front = field(centre+wind,1243.,pixel);
-    vec3 eddy = 52.*(front.gbr-.5);
-    vec4 bank = field(centre.zxy+eddy+wind.zxy,317.,pixel);
-    vec3 shift = wind + .51*eddy.yzx + 11.*(bank.rgb-.5);
-    float cover = .54*(weatherMap-.27)+.43*(front.r-.5)+.36*(bank.g-.5);
-    vec3 upward = -dir/max(.22,-dot(dir,normal));
-    vec3 sunStep = light/max(.135,noon);
-    vec3 projected = local*EARTH+sunStep*3.6+shift;
-    vec4 blocker = field(projected,97.,max(2.,pixel));
-    shadow = waterContent(blocker,cover,.42,0.)*smoothstep(-.04,.14,noon);
-    float elevation = sqrt(clamp(noon+.04,0.,1.));
-    vec3 ambient = mix(vec3(.082,.119,.19),vec3(.34,.443,.58),elevation);
-    vec3 direct = mix(vec3(1.34,.48,.16),vec3(1.14,1.12,1.09),smoothstep(.02,.32,noon));
-    direct *= .24+.95*elevation;
-    float sheen = pow(max(0.,dot(dir,light)),6.);
+    vec3 ground = weatherFrame*local*EARTH;
+    vec3 axis = ground/EARTH;
+    vec3 dir = weatherFrame*(earthBasis*ray);
+    vec3 sunlight = weatherFrame*light;
+    float mu = clamp(-dot(dir,axis),.0,1.);
+    vec2 sunSlope = (sunlight-noon*axis).xy/max(.092,noon);
+    vec2 wind = vec2(-.014,.004)*clockTime;
+    // Separate spherical intersections keep high cirrus well above the
+    // cumulus deck even close to the limb. Pin them to departing fragments.
+    vec3 low = ground, high = ground;
+    if (splitTime<0.) {
+        low = weatherFrame*cloudPoint(ray,h,inner,2.05);
+        high = weatherFrame*cloudPoint(ray,h,inner,9.2);
+    }
+    vec2 viewSlope = splitTime<0. ? (high.xy-low.xy)/7.15 : vec2(0.);
+    vec2 uv = (low.xy+wind)/WEATHER_SPAN;
+    Footprint fp;
+    fp.dx = dFdx(uv);
+    fp.dy = dFdy(uv);
+    // Fade the complete light path before any lookup can sample a clamped
+    // edge. The far hemisphere has the same XY projection, so gate on Z.
+    vec2 edge = max(abs(low.xy+wind),abs(high.xy+2.34*wind));
+    edge = max(edge,abs(ground.xy+9.2*sunSlope+2.34*wind));
+    fp.blend = weatherMix*step(.84,axis.z)*(1.-smoothstep(1640.,1980.,max(edge.x,edge.y)));
+    fp.globalDepth = vec2(0.);
+    if (fp.blend<1.) fp.globalDepth = globalDecks(transpose(weatherFrame)*low,pixel);
+    Footprint floorSamples = fp;
+    if (fp.blend<1. && noon>0. && !probe) {
+        vec3 toSun = local*EARTH+light*(3.4/max(.09,noon));
+        floorSamples.globalDepth = globalDecks(toSun,pixel);
+    }
+    shadow = cloudShadow(ground.xy,sunSlope,wind,floorSamples,noon,fine);
 
-    int steps = fine ? 7 : 4;
-    if (probe || pixel>22.) steps = 2;
-    float lengthKm = 5.6/float(steps);
-    float extinction = .89*lengthKm*sqrt(length(upward));
+    float elevation = sqrt(clamp(noon+.025,0.,1.));
+    vec3 ambient = mix(vec3(.073,.106,.179),vec3(.295,.406,.572),elevation);
+    vec3 direct = mix(vec3(1.18,.39,.14),vec3(1.11,1.09,1.04),smoothstep(.015,.355,noon));
+    direct *= .23+1.05*elevation;
+    float forward = pow(max(0.,dot(dir,sunlight)),7.);
+    float slant = inversesqrt(max(.2,mu));
     float transmission = 1.;
     vec3 radiance = vec3(0.);
-    for (int i=0;i<7;i++) {
-        if (i>=steps || transmission<.015) break;
-        float level = 1.-(float(i)+.5)/float(steps);
-        vec3 p = centre+shift+upward*((level-.5)*5.6);
-        vec4 cells = field(p,97.,pixel);
-        float detail = 0.;
-        if (fine) {
-            vec4 tufts = field(p.yzx+3.1*(cells.rgb-.5),26.7,pixel);
-            detail = .205*(tufts.a-.5)+.16*(tufts.g-.5);
+
+    // High, thin ice filaments and the sunlit crowns of deeper systems.
+    // Clear pixels have exactly zero opacity, including in the gaps below.
+    vec2 crest = high.xy+2.34*wind;
+    float upper = decks(crest,fp,1.).y;
+    float upperOpacity = 1.-exp(-slant*upper);
+    float iceSun = .91;
+    if (fine && upper>.01 && noon>0.) {
+        float sunward = decks(crest+.88*sunSlope,fp,1.35).y;
+        float relief = (upper-sunward)/(1.+upper+sunward);
+        iceSun = .76+.22*exp(-.41*sunward)+.38*relief;
+    }
+    vec3 iceLight = ambient*.93 + direct*(iceSun+.38*forward);
+    radiance += iceLight*upperOpacity;
+    transmission -= upperOpacity;
+
+    vec2 bank = low.xy+wind;
+    float cap = decks(low.xy+7.15*sunSlope+2.34*wind,fp,1.6).y;
+    float topLight = exp(-.52*cap/max(.24,noon));
+    int steps = fine ? 5 : 2;
+    if (probe || pixel>28. || noon<-.1) steps = 1;
+    float ds = 1./float(steps);
+    // A sloping view traverses different cloud columns. Integrating several
+    // slices gives shallow stratus a flat base and deeper cumulus a lit rim.
+    for (int i=0; i<5; i++) {
+        if (i>=steps || transmission<.012) break;
+        float z = 1.-(float(i)+.5)*ds;
+        vec2 p = bank + viewSlope*((z-.5)*2.85);
+        float column = decks(p,fp,1.).x;
+        if (column<.001) continue;
+        float tower = smoothstep(.18,1.74,column);
+        float profile = 1.+(z-.5)*mix(-1.58,.91,tower);
+        // Sub-kilometre edge breakup only where the observation contains
+        // cloud. No volume noise is used as a source of cloud coverage.
+        if (fine && pixel<1.55) {
+            vec4 curl = field(vec3(p,z*2.85)+.15*clockTime*vec3(.05,.02,.03),7.8,pixel);
+            profile *= 1.+(.35*curl.g+.23*curl.b-.29)*(1.-smoothstep(.18,1.55,pixel));
         }
-        float rho = waterContent(cells,cover,level,detail);
-        // Sample toward the light for a cool shaded base and bright,
-        // silver sunward rims. Beer-Lambert coverage stays step-size aware.
-        vec4 ahead = field(p+light*2.65,97.,max(pixel,1.55));
-        float above = waterContent(ahead,cover,level+.47*max(noon,0.),0.);
-        float sunlit = exp(-1.38*above)*(.51+.49*level);
-        float gain = sunlit*(1.+.37*sheen+.15*(1.-rho));
-        vec3 scatter = ambient*(.63+.54*level)+direct*gain;
-        float opacity = 1.-exp(-rho*extinction);
+        float opacity = 1.-exp(-slant*column*profile*ds);
+        float path = 1.-z;
+        float blocker = decks(p+sunSlope*(1.42*path),fp,1.22).x;
+        if (fine) blocker = mix(blocker,decks(p+sunSlope*(2.54*path),fp,1.52).x,.4);
+        float lit = topLight*exp(-.86*path*blocker/max(noon,.24));
+        float silver = max(0.,column-blocker)/(1.+column);
+        vec3 scatter = ambient*(.67+.39*z)+direct*(lit*(.92+.23*forward)+.37*silver);
         radiance += transmission*opacity*scatter;
         transmission *= 1.-opacity;
-    }
-    if (fine) {
-        vec3 high = cloudPoint(ray,h,inner,10.6)+wind*1.7;
-        vec3 curl = field(high.yzx,501.,pixel).rgb-.5;
-        vec4 silk = field(high*vec3(.49,1.,1.54)+curl*22.,112.,pixel);
-        float mist = .22*smoothstep(.35,.82,silk.b+.18*(silk.a-.5))
-            *smoothstep(.26,.72,front.b+.17*weatherMap);
-        radiance = mix(radiance,ambient+direct*.62,mist);
-        transmission *= 1.-mist;
     }
     return vec4(radiance,1.-transmission);
 }

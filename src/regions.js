@@ -2,9 +2,12 @@ import { SRGBColorSpace, TextureLoader, Vector2 } from 'three'
 
 // The GIBS layers span 32° by 24°. Coordinates are the south-west corner.
 export const routes = [
-  { start:[29.5,134], west:118, south:24, drift:298/360, day:'japan.jpg' },
-  { start:[35,13], west:-3, south:28, drift:.37, day:'italy.jpg', night:'italy-night.jpg' },
-  { start:[39,-74], west:-90, south:30, drift:0, night:'usa-night.jpg' },
+  { start:[29.5,134], west:118, south:24, drift:298/360, day:'japan.jpg',
+    weather:'weather-north.jpg', weatherSmall:'weather-north-2k.jpg' },
+  { start:[35,13], west:-3, south:28, drift:.37, day:'italy.jpg', night:'italy-night.jpg',
+    weather:'weather-trades.jpg', weatherSmall:'weather-trades-2k.jpg' },
+  { start:[39,-74], west:-90, south:30, drift:0, night:'usa-night.jpg',
+    weather:'weather-front.jpg', weatherSmall:'weather-front-2k.jpg' },
 ]
 
 // Stream only the active route. Global maps stay visible during a load,
