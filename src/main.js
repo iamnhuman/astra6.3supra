@@ -102,6 +102,7 @@ async function run() {
     redraw:()=>{ needsUpdate=true },
     setQuality:i=>{
       quality=i
+      space.weather.setQuality(i===2 && renderer.capabilities.maxTextureSize>=4096)
       space.uniforms.fineDetail.value = i === 2 || (i === 0 && !small)
       scale=1
       resize()
@@ -160,6 +161,7 @@ async function run() {
   optics.draw(scene,cam,0)
   $('.progress i').style.width='100%'
   ui.start()
+  space.weather.loadRelief()
   if (!gltf && !fastStart) ui.message('Быстрый старт · Supra A70')
   setTimeout(refine,350)
   let last = 0, wasPaused = false
@@ -174,7 +176,8 @@ async function run() {
       wasPaused=ui.paused
       needsUpdate=false
       step(dt)
-      optics.draw(scene,cam,rig.reduced ? 0 : flight.boost,battle.background)
+      const streaks = rig.reduced || flight.diving || flight.entering ? 0 : flight.boost*(1-rig.globe)
+      optics.draw(scene,cam,streaks,battle.background)
       if(quality===0 && dt>0) {
         elapsed+=dt
         samples++

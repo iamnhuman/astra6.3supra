@@ -11,6 +11,7 @@ export const shots = [
 const offset = new Vector3(), q = new Quaternion()
 const angle = new Euler(0,0,0,'YXZ')
 const pi2 = Math.PI * 2
+const FULL_GLOBE = 3.65
 const wrap = x => x - pi2 * Math.round(x / pi2)
 
 export class Rig {
@@ -24,6 +25,11 @@ export class Rig {
   }
 
   get cockpit() { return this.index === 3 }
+  get overview() { return !this.cockpit && this.zoom===FULL_GLOBE }
+  toggleGlobe() {
+    if (this.cockpit) this.select(0,true)
+    this.zoom = this.overview ? 1 : FULL_GLOBE
+  }
   select(i, instant = false) {
     const jump = instant || this.cockpit || i === 3 || this.reduced
     const { yaw, down, bank, scale } = shots[i]
@@ -31,6 +37,7 @@ export class Rig {
     this.orbitTime = this.horizontal = this.vertical = 0
     this.zoom = 1
     if (jump) {
+      this.globe = 0
       this.azimuth = yaw
       this.elevation = down
       this.cant = bank
@@ -44,7 +51,9 @@ export class Rig {
     const half = this.cockpit ? .48 : 1.395
     this.vertical = clamp(this.vertical + dy * .004, -half, half)
   }
-  dolly(delta) { this.zoom = clamp(this.zoom * Math.exp(delta*.00086),this.cockpit ? .7 : .66,1.95) }
+  dolly(delta) {
+    this.zoom = clamp(this.zoom*Math.exp(delta*.00114),this.cockpit ? .7 : .66,this.cockpit ? 1.95 : FULL_GLOBE)
+  }
 
   update(dt, flight, body, aspect) {
     const cam = this.camera
@@ -57,6 +66,9 @@ export class Rig {
     const a = this.orbitTime
     const drift = m*(this.index === 0 ? .055*Math.sin(.21*t) : 0)
     const entry = flight.entering
+    const globe = entry || view ? 0 : MathUtils.smoothstep(this.zoom,1.32,FULL_GLOBE)
+    this.globe = damp(this.globe,globe,this.reduced ? 40 : 6,dt)
+    if (Math.abs(this.globe-globe)<.0001) this.globe=globe
     const azimuth = entry ? 1.10 + .48*flight.heat*m : shot.yaw + this.horizontal + drift + (cinema ? .205*a : 0)
     const elevation = entry ? .077 : clamp(shot.down + this.vertical + (cinema ? .19*Math.sin(.39*a) : 0),-1.36,1.36)
     const bank = entry ? .08 : shot.bank + (cinema ? .17*Math.sin(.34*a) : 0)
@@ -85,10 +97,14 @@ export class Rig {
       cam.quaternion.setFromEuler(angle.set(flight.pitch*follow,flight.yaw,flight.roll*.38))
       cam.quaternion.multiply(q.setFromEuler(angle.set(-down,yaw-flight.yaw,roll)))
       this.sky.copy(cam.quaternion).multiply(q.setFromEuler(angle.set(entry ? -.085 : -.172,0,0)))
+      // At map scale the virtual eye looks straight down. Yaw still orbits
+      // the vehicle, while pitch and roll can no longer push Earth offscreen.
+      if (this.globe>0) this.sky.slerp(q.setFromEuler(angle.set(-Math.PI/2,yaw,0)),this.globe)
       const framing = Math.min(.957,aspect*MathUtils.lerp(.89,.543,MathUtils.smoothstep(aspect,.8,1.62)))
       const fov = .55 + .088*thrust
-      const d = Math.max(4.15, 4.65/(2*Math.tan(.275)*framing) * this.distance)
-      cam.position.set(0,0,d).applyQuaternion(cam.quaternion)
+      const d = clamp(4.65/(2*Math.tan(.275)*framing) * this.distance,4.15,64)
+      const shift = d*Math.tan(fov*.5)*this.globe
+      cam.position.set(-.44*aspect*shift,.56*shift,d).applyQuaternion(cam.quaternion)
       offset.set(0, this.index === 1 ? .27 : -.035, .20).applyQuaternion(body.quaternion)
       cam.position.add(offset)
       cam.fov = radToDeg(fov)

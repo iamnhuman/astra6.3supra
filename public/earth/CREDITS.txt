@@ -60,3 +60,9 @@ These are Pacific Ocean scenes projected into the simulation at the
 route origins. The shader uses the band values to approximate cloud
 optical depth and ice content, with simulated heights and lighting.
 They do not represent observations of weather at the route locations.
+
+cloud-relief.bin uses relative brightness variations from weather-front.jpg
+(NOAA-20 VIIRS, 2025-11-06). tools/cloud-relief.mjs extracts small-scale
+structure from two rotated patches, normalizes local contrast and blends
+their borders into one periodic 1024 x 1024 single-channel field. It drives
+simulated cloud-top detail and shading, without absolute height calibration.

@@ -66,9 +66,9 @@ vec3 space(vec3 ray, float sunAngle) {
 
 // World positions in km. The active route has one 4000 km observation
 // in a fixed tangent frame. Both decks follow the globe, even when banked.
-uniform sampler2D weatherRegion;
+uniform sampler2D weatherRegion, cloudRelief;
 uniform mat3 weatherFrame;
-uniform float weatherMix;
+uniform float weatherMix, reliefMix;
 const float WEATHER_SPAN = 4000.;
 
 vec3 cloudPoint(vec3 ray, float h, float inner, float km) {
@@ -95,22 +95,70 @@ struct Footprint {
     vec2 dy;
     float blend;
     vec2 globalDepth;
+    float texels;
+    float frozen;
 };
 
-// M11/I2/I1 are packed as RGB. Visible and near-IR give the fine contours.
-// A deficit in shortwave IR is a cue for ice, not a measured cloud height.
-// Split the column's optical depth; never paint the same white cloud twice.
+// VIIRS M11/I2/I1 is stored as a JPEG composite. Chrominance is much
+// coarser than luminance. Use it only to classify broad weather systems.
+float iceFraction(vec2 km, Footprint fp) {
+    if (fp.blend<=0.) return 0.;
+    float span = max(length(fp.dx),length(fp.dy))*fp.texels;
+    vec3 bands = textureLod(weatherRegion,.5+km/WEATHER_SPAN,log2(max(8.,span))).rgb;
+    float broad = dot(bands.gb,vec2(.37,.63));
+    float deficit = broad-bands.r;
+    float iceCap = .82*smoothstep(.085,.255,deficit);
+    float veil = .48*smoothstep(.043,.17,deficit)*(1.-smoothstep(.22,.54,broad));
+    return min(.93,iceCap+veil);
+}
+
 vec2 decks(vec2 km, Footprint fp, float blur) {
     if (fp.blend<=0.) return fp.globalDepth;
     vec2 uv = .5+km/WEATHER_SPAN;
+    // Soften just the boundary texels of each 8x8 luma block. Preserve
+    // the original derivatives, in particular on nearly tangent rays.
+    vec2 edge = mod(uv*fp.texels+4.,8.)-4.;
+    vec2 weight = clamp(edge*2.,-1.,1.)*(1.-smoothstep(.5,1.5,abs(edge)));
+    uv -= weight*(fp.texels>3000. ? .05 : .03)/fp.texels;
     vec3 bands = textureGrad(weatherRegion,uv,fp.dx*blur,fp.dy*blur).rgb;
-    float visible = dot(bands.gb,vec2(.37,.63));
-    float deficit = visible-bands.r;
-    float anvil = smoothstep(.113,.241,deficit);
-    float veil = smoothstep(.053,.148,deficit)*(1.-smoothstep(.24,.65,visible));
-    float high = clamp(anvil*.93+veil*.78,0.,.96);
-    vec2 depth = vec2(1.-high,high)*thickness(visible);
+    float luma = dot(bands,vec3(.299,.587,.114));
+    vec2 depth = vec2(1.-fp.frozen,fp.frozen)*thickness(luma*1.025+.009);
     return mix(fp.globalDepth,depth,fp.blend);
+}
+
+// Sample the measured small-scale residual at two points along the sunlight.
+// A positive height difference exposes the sunward slope, a negative one
+// shades the lee side. Filtering follows the camera's footprint on the deck.
+vec2 reliefBand(vec2 p, vec2 toSun, mat2 basis, Footprint fp) {
+    vec2 uv = basis*p;
+    vec2 dx = basis*(fp.dx*WEATHER_SPAN);
+    vec2 dy = basis*(fp.dy*WEATHER_SPAN);
+    float crest = textureGrad(cloudRelief,uv,dx,dy).r;
+    float ahead = textureGrad(cloudRelief,uv+basis*toSun,dx,dy).r;
+    return vec2(crest-.5,crest-ahead);
+}
+
+// Broad weather determines where cloud exists. This relief modulates the
+// density and illumination of the tops, including in otherwise white areas.
+vec2 reliefAt(inout vec2 p, vec2 sunSlope, Footprint fp, float pixel, bool fine, bool iceDeck) {
+    float fade = reliefMix*(1.-smoothstep(1.4,5.,pixel));
+    if (fade<=.0 || probe) return vec2(0.);
+    vec3 wind = vec3(p,iceDeck ? 19. : 3.);
+    vec3 stream = field(wind,73.,pixel).rgb-.5;
+    vec3 curl = field(wind.yzx+3.4*stream,17.6,pixel).rgb-.5;
+    // Continuous horizontal shear breaks up straight scan lines without
+    // scattering the whole bank, and advects with its parent layer.
+    p += fade*(1.46*stream.xy+.61*curl.yz);
+    vec2 pos = p+stream.yz*3.6+curl.zx*.78;
+    vec2 lightStep = sunSlope/max(1.,length(sunSlope))*clamp(1.1*pixel,.21,1.68);
+    mat2 flow = iceDeck ? mat2(.54,-.16,.13,1.09) : mat2(.86,.51,-.51,.86);
+    vec2 detail = reliefBand(pos,lightStep,flow/269.,fp);
+    detail += .76*reliefBand(pos+curl.xy*.26,lightStep*.76,mat2(.47,-.88,.88,.47)*flow/87.,fp);
+    if (fine && pixel<.82) {
+        detail += .52*(1.-smoothstep(.32,.82,pixel))*
+            reliefBand(pos,lightStep*.58,mat2(.92,.39,-.39,.92)*flow/29.,fp);
+    }
+    return clamp(detail,vec2(-.52,-.45),vec2(.52,.45))*fade;
 }
 
 // Elsewhere use the global observed weather at its own resolution. Distort
@@ -135,6 +183,7 @@ vec2 globalDecks(vec3 pos, float pixel) {
 float cloudShadow(vec2 ground, vec2 sunSlope, vec2 wind, Footprint fp, float noon, bool fine) {
     if (noon<=0. || probe) return 0.;
     vec2 middle = ground+2.05*sunSlope+wind;
+    fp.frozen = iceFraction(middle,fp);
     float low;
     if (fine) {
         low = .58*decks(middle-.61*sunSlope,fp,1.47).x
@@ -142,7 +191,9 @@ float cloudShadow(vec2 ground, vec2 sunSlope, vec2 wind, Footprint fp, float noo
     } else {
         low = decks(middle,fp,1.75).x;
     }
-    float high = decks(ground+9.2*sunSlope+wind*2.34,fp,2.1).y;
+    vec2 crown = ground+9.2*sunSlope+wind*2.34;
+    fp.frozen = iceFraction(crown,fp);
+    float high = decks(crown,fp,2.1).y;
     return (1.-exp(-(low+.72*high)/max(.26,noon)))*smoothstep(0.,.19,noon);
 }
 
@@ -167,11 +218,14 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
     Footprint fp;
     fp.dx = dFdx(uv);
     fp.dy = dFdy(uv);
+    fp.texels = max(1.,float(textureSize(weatherRegion,0).x));
+    fp.frozen = 0.;
     // Fade the complete light path before any lookup can sample a clamped
     // edge. The far hemisphere has the same XY projection, so gate on Z.
-    vec2 edge = max(abs(low.xy+wind),abs(high.xy+2.34*wind));
-    edge = max(edge,abs(ground.xy+9.2*sunSlope+2.34*wind));
-    fp.blend = weatherMix*step(.84,axis.z)*(1.-smoothstep(1640.,1980.,max(edge.x,edge.y)));
+    float edge = max(length(low.xy+wind),length(high.xy+2.34*wind));
+    edge = max(edge,length(ground.xy+9.2*sunSlope+2.34*wind));
+    fp.blend = weatherMix*step(.84,axis.z)*(1.-smoothstep(1460.,1980.,edge))
+        *(1.-smoothstep(1800.,5000.,heightKm));
     fp.globalDepth = vec2(0.);
     if (fp.blend<1.) fp.globalDepth = globalDecks(transpose(weatherFrame)*low,pixel);
     Footprint floorSamples = fp;
@@ -193,7 +247,10 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
     // High, thin ice filaments and the sunlit crowns of deeper systems.
     // Clear pixels have exactly zero opacity, including in the gaps below.
     vec2 crest = high.xy+2.34*wind;
-    float upper = decks(crest,fp,1.).y;
+    fp.frozen = iceFraction(crest,fp);
+    vec2 filaments = vec2(0.);
+    if (fp.frozen>0. || fp.globalDepth.y>0.) filaments = reliefAt(crest,sunSlope,fp,pixel,fine,true);
+    float upper = decks(crest,fp,1.).y*(1.+.84*filaments.x);
     float upperOpacity = 1.-exp(-slant*upper);
     float iceSun = .91;
     if (fine && upper>.01 && noon>0.) {
@@ -201,39 +258,39 @@ vec4 cloudLight(vec3 local, vec3 ray, vec3 light, float noon, float h,
         float relief = (upper-sunward)/(1.+upper+sunward);
         iceSun = .76+.22*exp(-.41*sunward)+.38*relief;
     }
-    vec3 iceLight = ambient*.93 + direct*(iceSun+.38*forward);
+    vec3 iceLight = ambient*.93 + direct*(iceSun+.38*forward)*exp2(.72*filaments.y);
     radiance += iceLight*upperOpacity;
     transmission -= upperOpacity;
 
     vec2 bank = low.xy+wind;
-    float cap = decks(low.xy+7.15*sunSlope+2.34*wind,fp,1.6).y;
+    vec2 above = low.xy+7.15*sunSlope+2.34*wind;
+    fp.frozen = iceFraction(above,fp);
+    float cap = decks(above,fp,1.6).y;
     float topLight = exp(-.52*cap/max(.24,noon));
-    int steps = fine ? 5 : 2;
+    fp.frozen = iceFraction(bank,fp);
+    vec2 summit = reliefAt(bank,sunSlope,fp,pixel,fine,false);
+    float slopeLight = exp2(1.23*summit.y+.17*summit.x);
+    int steps = fine ? 4 : 2;
     if (probe || pixel>28. || noon<-.1) steps = 1;
     float ds = 1./float(steps);
     // A sloping view traverses different cloud columns. Integrating several
     // slices gives shallow stratus a flat base and deeper cumulus a lit rim.
-    for (int i=0; i<5; i++) {
+    for (int i=0; i<4; i++) {
         if (i>=steps || transmission<.012) break;
         float z = 1.-(float(i)+.5)*ds;
-        vec2 p = bank + viewSlope*((z-.5)*2.85);
+        vec2 p = bank + viewSlope*((z-.5)*1.68+.31*summit.x);
         float column = decks(p,fp,1.).x;
         if (column<.001) continue;
         float tower = smoothstep(.18,1.74,column);
         float profile = 1.+(z-.5)*mix(-1.58,.91,tower);
-        // Sub-kilometre edge breakup only where the observation contains
-        // cloud. No volume noise is used as a source of cloud coverage.
-        if (fine && pixel<1.55) {
-            vec4 curl = field(vec3(p,z*2.85)+.15*clockTime*vec3(.05,.02,.03),7.8,pixel);
-            profile *= 1.+(.35*curl.g+.23*curl.b-.29)*(1.-smoothstep(.18,1.55,pixel));
-        }
+        profile *= 1.+summit.x*(1.24-.42*tower);
         float opacity = 1.-exp(-slant*column*profile*ds);
         float path = 1.-z;
-        float blocker = decks(p+sunSlope*(1.42*path),fp,1.22).x;
-        if (fine) blocker = mix(blocker,decks(p+sunSlope*(2.54*path),fp,1.52).x,.4);
+        float blocker = decks(p+sunSlope*(.92*path),fp,1.22).x;
+        if (fine) blocker = mix(blocker,decks(p+sunSlope*(1.61*path),fp,1.52).x,.4);
         float lit = topLight*exp(-.86*path*blocker/max(noon,.24));
         float silver = max(0.,column-blocker)/(1.+column);
-        vec3 scatter = ambient*(.67+.39*z)+direct*(lit*(.92+.23*forward)+.37*silver);
+        vec3 scatter = ambient*(.67+.39*z)+direct*(lit*(.92+.23*forward)+.37*silver)*slopeLight;
         radiance += transmission*opacity*scatter;
         transmission *= 1.-opacity;
     }

@@ -88,7 +88,7 @@ kbd.pressed {background:var(--warm); border-color:var(--warm);color:#080d16}
 #restore {position:fixed; top:calc(var(--pad) + env(safe-area-inset-top)); right:var(--edge); opacity:0; transition:opacity .4s}
 #restore.reveal,#restore:focus-visible,#restore:hover {opacity:1}
 .glass {background:linear-gradient(144deg,#182230ee,#080e17f5); backdrop-filter:blur(32px); color:white; box-shadow:0 24px 90px #0006; border:1px solid #cde0ff33; border-radius:23px}
-#cameraList {position:absolute; top:calc(100% + 14px); left:0; width:232px; padding:6px; border-radius:16px}
+#cameraList {position:absolute; top:calc(100% + 14px); left:0; width:232px; padding:6px; border-radius:16px; max-height:calc(100dvh - 2 * var(--pad) - var(--tool) - 18px); overflow-y:auto; overscroll-behavior:contain}
 #cameraList button,.menu button {display:flex; width:100%; align-items:center; justify-content:space-between; padding:11px 13px; font-size:14px; font-weight:600; border-radius:10px}
 #cameraList button[aria-pressed=true] {color:var(--warm)}
 #cameraList button[aria-pressed=true]::after {content:''; width:7px; height:7px; background:currentColor; border-radius:50%}

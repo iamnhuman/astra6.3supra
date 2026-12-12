@@ -184,11 +184,20 @@ export class Space {
     }
     u.sun.value.copy(this.solar).applyQuaternion(flight.worldRotation)
     u.moon.value.copy(this.lunar).applyQuaternion(flight.worldRotation)
-    u.heightKm.value = flight.altitude
     u.clockTime.value = flight.time
     const vf = rig.cockpit ? Math.tan(degToRad(rig.camera.fov/2)) :
       Math.min(.92,.61 + Math.max(0,1.4-aspect)*.27) + flight.boost*.075
     u.extent.value.set(vf*aspect,vf)
+    // Interpolate the apparent angular radius, not the flight altitude.
+    // All Earth rendering, fracture projection and picking use the same eye.
+    u.heightKm.value = flight.altitude
+    if (rig.globe>0) {
+      const radius = 6371
+      const current = Math.asin(radius/(radius+flight.altitude))
+      const fit = Math.atan(.76*Math.min(u.extent.value.x,u.extent.value.y))
+      const angle = MathUtils.lerp(current,fit,rig.globe)
+      u.heightKm.value = radius*(1/Math.sin(angle)-1)
+    }
     const day = MathUtils.smoothstep(u.sun.value.y,-.75,-.05)
     this.key.position.copy(u.sun.value).addScaledVector(Y,.41).normalize().multiplyScalar(9)
     this.key.intensity = 4.9*day

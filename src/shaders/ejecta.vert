@@ -29,7 +29,7 @@ void main() {
     p = impactBasis*(p+chip*size)*(1.+smoothstep(4.6,6.35,splitTime)*.5);
     vec3 eye = (p-vec3(0.,1.+heightKm/6371.,0.))*skyBasis;
     float w = -eye.z;
-    gl_Position = vec4(eye.xy/extent,1.0002*w-.002,w);
+    gl_Position = vec4(eye.xy/extent,1.00005*w-.002,w);
     float side = .62+.38*dot(normal,vec3(.48,.8,-.36));
     vLight = vec3(.16,.078,.06)*side +
         vec3(1.,.22,.028)*(1.+8.*heat)*side*exp(-age*(1.7-heat))*(1.1-.76*r);

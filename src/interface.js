@@ -11,7 +11,7 @@ const keys = [
   ['Крен','Q','E'],['Форсаж','Shift'],['Автоспуск в атмосферу','B'],['Стабилизация','Пробел'],['Смена камеры','C'],
   ['Supra A70, A80, A90','1','2','3'],
   ['Лазеры на машине','G'],['Огонь','ЛКМ','L'],['Обзор с лазерами','ПКМ'],
-  ['Обзор','Мышь'],['Масштаб','Колесо'],['Звук','M'],['Интерфейс','H'],
+  ['Обзор','Мышь'],['Масштаб','Колесо'],['Вся Земля','Z'],['Звук','M'],['Интерфейс','H'],
   ['Сброс полёта','R'],['Пауза','P'],['Подсказки','?'],
 ]
 
@@ -56,9 +56,17 @@ export class Interface {
       if(!this.hidden) this.message(shots[i].name)
     }
     shots.forEach(({name},i)=>addButton(menu,name,()=>camera(i)))
+    const globe = ()=>{
+      if(flight.entering) return
+      rig.toggleGlobe()
+      closeCameras()
+      if(!this.hidden) this.message(rig.overview ? 'Вся Земля' : shots[rig.index].name)
+    }
+    addButton(menu,'Вся Земля',globe).setAttribute('aria-keyshortcuts','Z')
     mark(menu,0)
     $('#camera').onclick=()=>{
       menu.hidden=!menu.hidden
+      mark(menu,rig.overview ? shots.length : rig.index)
       $('#camera').setAttribute('aria-expanded',String(!menu.hidden))
     }
     document.addEventListener('pointerdown',event=>{
@@ -280,6 +288,7 @@ export class Interface {
         case 'KeyL': fire(); break
         case 'Digit1': case 'Digit2': case 'Digit3': chooseCar(Number(code.at(-1))-1); break
         case 'KeyC': camera((rig.index+1)%shots.length); break
+        case 'KeyZ': globe(); break
         case 'KeyM': sound(); break
         case 'KeyF': full(); break
         case 'KeyH': hide(); break

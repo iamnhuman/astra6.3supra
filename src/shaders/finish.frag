@@ -28,12 +28,16 @@ void main(){
     color.r = texture2D(picture,vUv+shift).r;
     color.b = texture2D(picture,vUv-shift).b;
     if (boost > .01) {
+        // Limit the manual boost trail in render pixels. Long, separated
+        // copies of the surface used to look like bands during descent.
+        vec2 pixels = vec2(textureSize(picture,0));
+        vec2 span = axis*min(.026,7./max(1.,length(axis*pixels)))*boost;
         vec3 streak = vec3(0.);
         for(int i=1;i<=6;i++) {
             float t = float(i)/6.;
-            streak += texture2D(picture,vUv-axis*t*.047*boost).rgb;
+            streak += texture2D(picture,vUv-span*t).rgb;
         }
-        color = mix(color,streak/6.,.52*boost*smoothstep(.19,1.2,r2));
+        color = mix(color,streak/6.,.32*boost*smoothstep(.19,1.2,r2));
     }
     if(hdr) color += .078*flare(halo1) + .084*flare(halo2) + .107*flare(halo3) + .142*flare(halo4);
     color += vec3(.35,.039,.002)*heat*heat*smoothstep(.48,1.77,r2);
