@@ -66,6 +66,7 @@ nav {position:relative; display:flex; align-items:center; gap:clamp(7px,.78vw,14
 #tach i.lit {background:#ffffff; box-shadow:0 0 8px #abc7ff55}
 #tach i.hot {background:var(--warm);box-shadow:0 0 9px #ff620b99}
 .altimeter {display:flex; align-items:center; gap:clamp(15px,1.6vw,30px); text-align:right}
+#altTrend:not(:empty) {color:var(--warm); margin-right:.45em; font-weight:800}
 .altimeter .reading {justify-content:flex-end; margin:5px 0 0; gap:10px}
 .altimeter .reading span {font-size:clamp(39px,3.18vw,62px)}
 #attitude {display:block; width:clamp(98px,8.3vw,146px); margin:-5px}

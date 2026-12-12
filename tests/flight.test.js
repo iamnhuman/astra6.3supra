@@ -48,6 +48,29 @@ test('throttle sets coasting speed, boost is temporary, brake overrides boost', 
   near(f.boost, 0)
 })
 
+test('pitch moves the altimeter at 0.34 km/s and from rest, then restores coasting speed',()=>{
+  for (const speed of [0,.34]) for (const pitch of [-1,1]) {
+    const flight=new Flight().update((7.66-speed)/8,{throttle:-1}).update(4)
+    flight.altitude=435
+    near(flight.speed,speed,.001)
+    flight.update(.5,{pitch})
+    assert.ok((flight.altitude-435)*pitch>.1)
+    flight.update(1.5,{pitch})
+    assert.ok((flight.altitude-435)*pitch>3)
+    assert.ok(flight.velocity.y*pitch>3)
+    flight.update(4)
+    near(flight.speed,speed,.001)
+  }
+})
+
+test('braking overrides pitch assist and holding level does not move a stopped car',()=>{
+  const flight=new Flight().update(5,{throttle:-1})
+  const altitude=flight.altitude
+  flight.update(2,{pitch:-1,throttle:-1}).update(2)
+  near(flight.altitude,altitude,.0001)
+  near(flight.speed,0,.0001)
+})
+
 test('stabilization restores cruise speed and levels the car without resetting the flight', () => {
   const controls = { turn: -1, roll: -1, pitch: 1, throttle: 1, boost: true }
   const f = new Flight().update(1, controls)

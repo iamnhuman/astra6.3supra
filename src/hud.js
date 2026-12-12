@@ -84,6 +84,7 @@ export class HUD {
     this.attitude = document.querySelector('#attitude').getContext('2d')
     this.speed = document.querySelector('#speed')
     this.alt = document.querySelector('#alt')
+    this.trend = document.querySelector('#altTrend')
     const tach = document.querySelector('#tach')
     this.ticks = Array.from({length:33},()=>tach.appendChild(document.createElement('i')))
     this.last = ''
@@ -91,9 +92,11 @@ export class HUD {
   }
   update(f,bearing) {
     const speed = f.speed.toFixed(2)
-    const alt = String(Math.round(f.altitude))
+    const alt = f.altitude.toFixed(1)
+    const trend = f.velocity.y>.015 ? '↑' : f.velocity.y<-.015 ? '↓' : ''
     if(this.speed.textContent !== speed) this.speed.textContent = speed
     if(this.alt.textContent !== alt) this.alt.textContent = alt
+    if(this.trend.textContent !== trend) this.trend.textContent = trend
     const level = Math.round(Math.min(f.speed,16)*1.5 + Math.max(f.speed-16,0)*9/14)
     if(this.level !== level) {
       this.ticks.forEach((tick,i)=>{

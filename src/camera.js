@@ -10,15 +10,25 @@ export const shots = [
 ]
 const offset = new Vector3(), q = new Quaternion()
 const angle = new Euler(0,0,0,'YXZ')
+const mapPose = new Euler(0,0,0,'ZXY')
+const mapCamera = new Quaternion()
 const pi2 = Math.PI * 2
 const FULL_GLOBE = 3.65
 const wrap = x => x - pi2 * Math.round(x / pi2)
+
+// Compress the altitude range so low passes are easy to see and even the
+// highest orbit fits on a phone. Both projections share this scale.
+function altitudeOffset(km) {
+  const delta = (km-420)/240
+  return delta/(1+.75*Math.abs(delta))
+}
 
 export class Rig {
   constructor(camera) {
     this.camera = camera
     this.seat = new Vector3(-.347,.411,.275)
     this.sky = new Quaternion()
+    this.globeRadius = .76
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     this.index = 0
     this.select(0, true)
@@ -97,16 +107,31 @@ export class Rig {
       cam.quaternion.setFromEuler(angle.set(flight.pitch*follow,flight.yaw,flight.roll*.38))
       cam.quaternion.multiply(q.setFromEuler(angle.set(-down,yaw-flight.yaw,roll)))
       this.sky.copy(cam.quaternion).multiply(q.setFromEuler(angle.set(entry ? -.085 : -.172,0,0)))
-      // At map scale the virtual eye looks straight down. Yaw still orbits
-      // the vehicle, while pitch and roll can no longer push Earth offscreen.
-      if (this.globe>0) this.sky.slerp(q.setFromEuler(angle.set(-Math.PI/2,yaw,0)),this.globe)
+      // Frame Earth and the car together before reaching the wheel stop.
+      const align = MathUtils.smoothstep(this.globe,.08,.74)
+      const altitude = altitudeOffset(flight.altitude)
+      this.globeRadius = .76-.05*altitude
+      const radial = Math.atan2(1,aspect)
+      if (align>0) {
+        this.sky.slerp(q.setFromEuler(angle.set(-Math.PI/2,yaw,0)),align)
+        // In screen space the car sits to the lower right. Project its -Z
+        // axis along that radius. Compensate for camera elevation so the
+        // hood leads towards Earth in level flight and away on a climb.
+        const side = .96+.22*Math.sin(this.azimuth)
+        const lift = .43+.17*this.elevation-.13*flight.pitch+.09*flight.roll
+        const direction = 1-2*MathUtils.smoothstep(flight.pitch,.055,1.12)
+        const tilt = Math.atan2(Math.sin(lift)*Math.cos(side),Math.sin(side))
+        mapPose.set(lift,side*direction,tilt*direction-radial)
+        mapCamera.setFromEuler(mapPose).invert().premultiply(body.quaternion)
+        cam.quaternion.slerp(mapCamera,align)
+      }
       const framing = Math.min(.957,aspect*MathUtils.lerp(.89,.543,MathUtils.smoothstep(aspect,.8,1.62)))
       const fov = .55 + .088*thrust
       const d = clamp(4.65/(2*Math.tan(.275)*framing) * this.distance,4.15,64)
-      const shift = d*Math.tan(fov*.5)*this.globe
-      cam.position.set(-.44*aspect*shift,.56*shift,d).applyQuaternion(cam.quaternion)
+      const shift = d*Math.tan(fov*.5)*this.globe*Math.min(1,aspect)*(.893+.155*altitude)
+      cam.position.set(-Math.cos(radial)*shift,Math.sin(radial)*shift,d).applyQuaternion(cam.quaternion)
       offset.set(0, this.index === 1 ? .27 : -.035, .20).applyQuaternion(body.quaternion)
-      cam.position.add(offset)
+      cam.position.add(offset.lerp(body.position,align))
       cam.fov = radToDeg(fov)
     }
     cam.aspect = aspect

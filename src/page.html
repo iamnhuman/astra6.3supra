@@ -90,15 +90,15 @@
       <button id="help" aria-label="Управление">
         <span><kbd data-key="KeyW">W</kbd><kbd data-key="KeyS">S</kbd>Тяга</span>
         <span><kbd data-key="KeyA">A</kbd><kbd data-key="KeyD">D</kbd>Поворот</span>
-        <span><kbd data-key="ArrowUp">↑</kbd><kbd data-key="ArrowDown">↓</kbd>Тангаж</span>
+        <span><kbd data-key="ArrowUp">↑</kbd><kbd data-key="ArrowDown">↓</kbd>Высота</span>
         <span><kbd data-key="ShiftLeft">Shift</kbd>Форсаж</span>
         <span class="dive-key"><kbd>B</kbd>Спуск</span>
         <span class="shortcut"><svg><use href="#i-keyboard"/></svg><span>Управление</span></span>
       </button>
       <div class="altimeter">
         <div>
-          <div class="caption">Высота</div>
-          <div class="reading"><span id="alt">420</span><small>км</small></div>
+          <div class="caption"><span id="altTrend"></span>Высота</div>
+          <div class="reading"><span id="alt">420.0</span><small>км</small></div>
         </div>
         <canvas id="attitude" width="300" height="300" aria-label="Авиагоризонт"></canvas>
       </div>

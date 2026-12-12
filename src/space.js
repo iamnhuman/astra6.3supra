@@ -194,7 +194,7 @@ export class Space {
     if (rig.globe>0) {
       const radius = 6371
       const current = Math.asin(radius/(radius+flight.altitude))
-      const fit = Math.atan(.76*Math.min(u.extent.value.x,u.extent.value.y))
+      const fit = Math.atan(rig.globeRadius*Math.min(u.extent.value.x,u.extent.value.y))
       const angle = MathUtils.lerp(current,fit,rig.globe)
       u.heightKm.value = radius*(1/Math.sin(angle)-1)
     }

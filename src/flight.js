@@ -9,6 +9,7 @@ export const BURNOUT = 6.78
 export const ENTRY_DURATION = 7
 const MAX_ALT = 2000
 const CRUISE = 7.66
+const MANEUVER_SPEED = 3.5
 const MAX_SPEED = 16
 const BOOST_SPEED = 14
 const MAX_PITCH = degToRad(78)
@@ -111,8 +112,11 @@ export class Flight {
           : clamp(this._cruise + gas * (gas > 0 ? 5 : 8) * h, 0, MAX_SPEED)
         this.boost = damp(this.boost, turbo, turbo ? 6 : 4, h)
         this.thrust = damp(this.thrust, turbo || gas, 11, h)
-        this._target.set(0, 0, -1).applyQuaternion(this.rotation)
-          .multiplyScalar(this._cruise + BOOST_SPEED * this.boost)
+        // Pitch input can start a climb or descent even after braking to
+        // rest. Releasing it restores the selected coasting speed.
+        const assist = gas < 0 || this.diving ? 0 : MANEUVER_SPEED*Math.abs(pitch)
+        const speed = Math.max(assist,this._cruise + BOOST_SPEED*this.boost)
+        this._target.set(0, 0, -1).applyQuaternion(this.rotation).multiplyScalar(speed)
       }
 
       // Velocity follows the nose with a delay, allowing sideways drift.
