@@ -10,6 +10,7 @@ const keys = [
   ['Тяга и торможение','W','S'],['Поворот','A','D'],['Набор высоты и снижение','↑','↓'],
   ['Крен','Q','E'],['Форсаж','Shift'],['Автоспуск в атмосферу','B'],['Стабилизация','Пробел'],['Смена камеры','C'],
   ['Supra A70, A80, A90','1','2','3'],
+  ['Перехват спутников','T'],
   ['Лазеры на машине','G'],['Огонь','ЛКМ','L'],['Обзор с лазерами','ПКМ'],
   ['Обзор','Мышь'],['Масштаб','Колесо'],['Вся Земля','Z'],['Звук','M'],['Интерфейс','H'],
   ['Сброс полёта','R'],['Пауза','P'],['Подсказки','?'],
@@ -33,7 +34,7 @@ function addButton(container,title,click) {
 }
 
 export class Interface {
-  constructor({surface,rig,garage,space,flight,battle,setQuality,redraw}) {
+  constructor({surface,rig,garage,space,flight,battle,satellites,quality=0,setQuality,redraw}) {
     this.hud = new HUD()
     this.audio = new FlightAudio()
     this.paused = false
@@ -104,6 +105,7 @@ export class Interface {
     const pause = page=>{
       closeCameras()
       $('#dive').hidden=flight.entering
+      $('#intercept').hidden=flight.entering || flight.diving
       $('#combatMode').hidden=flight.entering || flight.diving
       $('#combatMode span').textContent=battle.armed?'Убрать лазеры':'Установить лазеры'
       for (const button of buttons) button.disabled=flight.entering
@@ -153,11 +155,21 @@ export class Interface {
     }
     const reset = ()=>{
       battle.reset()
+      satellites.reset()
       flight.reset()
       this.resetView()
       resume()
     }
     $('#reset').onclick=reset
+    const intercept = ()=>{
+      if (flight.entering || flight.diving) return
+      rig.select(1)
+      mark(menu,1)
+      satellites.summon()
+      resume()
+      if (!this.hidden) this.message(flight.speed<.5 ? 'Спутники впереди · Добавьте тягу' : 'Спутники по курсу')
+    }
+    $('#intercept').onclick=intercept
     const dive = ()=>{
       if (flight.entering) return
       battle.reset()
@@ -266,11 +278,12 @@ export class Interface {
       this.message(b.firstChild.textContent)
     }
     mark($('#places'),0)
-    for(const [i,b] of Array.from($('#quality').children).entries()) b.onclick=()=>{
+    const graphics = i=>{
       setQuality(i)
       mark($('#quality'),i)
     }
-    mark($('#quality'),0)
+    for(const [i,b] of Array.from($('#quality').children).entries()) b.onclick=()=>graphics(i)
+    graphics(quality)
     for(const [label,...buttons] of keys) {
       const row = document.createElement('div')
       row.textContent=label
@@ -285,6 +298,7 @@ export class Interface {
       closeCameras()
       switch(code) {
         case 'KeyG': toggleBattle(); break
+        case 'KeyT': intercept(); break
         case 'KeyL': fire(); break
         case 'Digit1': case 'Digit2': case 'Digit3': chooseCar(Number(code.at(-1))-1); break
         case 'KeyC': camera((rig.index+1)%shots.length); break

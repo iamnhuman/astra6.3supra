@@ -106,6 +106,37 @@ function emberFall(ctx) {
   return buffer
 }
 
+// The cabin carries the impact. Keep the initial chassis vibration centred,
+// then spread the short, inharmonic rattles of loose panels between the ears.
+function satelliteStrike(ctx) {
+  const buffer = ctx.createBuffer(2, Math.round(.72*RATE), RATE)
+  const left = buffer.getChannelData(0), right = buffer.getChannelData(1)
+  let phase = 0, noise = 0
+  for (let i=0; i<left.length; i++) {
+    const t = i/RATE
+    const fade = Math.min(1,i/18,(left.length-1-i)/800)
+    phase += TAU*(51+114*Math.exp(-36*t))/RATE
+    noise += .61*(Math.random()*2-1-noise)
+    const body = .24*Math.sin(phase)*Math.exp(-13*t)
+    const crack = (.22*noise+.09*Math.sin(TAU*829*t))*Math.exp(-64*t)
+    const ring = .054*Math.exp(-15*t)
+    left[i] = fade*(body+crack+ring*Math.sin(TAU*343*t))
+    right[i] = fade*(body+crack+ring*Math.sin(TAU*349*t))
+  }
+  for (const [delay,hz,pan] of [[.037,708,.3],[.097,1497,-.71],[.191,966,.62],[.32,1900,-.44],[.48,1286,.74]]) {
+    const start = Math.round(delay*RATE)
+    const count = Math.round(.19*RATE)
+    for (let j=0; j<count; j++) {
+      const t = j/RATE, a = TAU*hz*t
+      const metal = Math.sin(a)+.52*Math.sin(2.63*a)+(Math.random()-.5)*Math.exp(-138*t)
+      const level = .039*Math.exp(-3.8*delay)*Math.min(1,j/24)*(1-j/count)**5
+      left[start+j] += (1-pan)*level*metal
+      right[start+j] += (1+pan)*level*metal
+    }
+  }
+  return buffer
+}
+
 export class FlightAudio {
   constructor() {
     this.enabled = false
@@ -160,6 +191,7 @@ export class FlightAudio {
     this.battleBuffer = this.battleSeed = null
     this.beamBuffer = beamLoop(ctx)
     this.emberBuffer = emberFall(ctx)
+    this.impactBuffer = satelliteStrike(ctx)
     this.pad = ambience(this.master)
     this.timbre = wave(ctx, [0, 1, 0.32, 0.18, 0.072, 0.048, 0.025, 0.01])
     this.bar = this.nextChange = 0
@@ -200,7 +232,7 @@ export class FlightAudio {
 
     this.buffet = gain(this.cabin, 0)
     this.hiss = gain(this.cabin, 0)
-    this.impact = gain(this.cabin, 0)
+    this.entryImpact = gain(this.cabin, 0)
     this.rush = filter(this.hiss, 'bandpass', 620, 1.1)
     noise.connect(filter(this.buffet, 'bandpass', 96, 0.82))
     noise.connect(this.rush)
@@ -209,7 +241,7 @@ export class FlightAudio {
     noise.connect(this.grind)
     this.thump = ctx.createOscillator()
     this.thump.frequency.value = 122
-    this.thump.connect(this.impact)
+    this.thump.connect(this.entryImpact)
     this.thump.start()
     noise.start()
     this.crank.start()
@@ -225,13 +257,13 @@ export class FlightAudio {
   }
 
   stopEffects() {
-    for (const key of ['cue','beamCue','emberCue']) this.stopCue(key)
+    for (const key of ['cue','beamCue','emberCue','impactCue']) this.stopCue(key)
     if (this.ctx && this.contact) this.contact.gain.setTargetAtTime(0,this.ctx.currentTime,.01)
   }
 
   // Seek once when a sound starts or resumes. Long frames can cause the
   // audio and simulation clocks to drift apart, including on a held beam.
-  playCue(key, buffer, elapsed, loop=false) {
+  playCue(key, buffer, elapsed, loop=false, level=1, rate=1) {
     const ctx=this.ctx, now=ctx.currentTime
     const cue=this[key]
     if (cue && cue.source.buffer===buffer && Math.abs(now-cue.start-elapsed)<.11) return
@@ -241,15 +273,22 @@ export class FlightAudio {
     const envelope=gain(this.master,0)
     source.buffer=buffer
     source.loop=loop
+    if (rate!==1) source.playbackRate.value=rate
     source.connect(envelope)
     source.onended=()=>{
       source.disconnect()
       envelope.disconnect()
       if (this[key]?.source===source) this[key]=null
     }
-    envelope.gain.setTargetAtTime(1,now,.003)
+    envelope.gain.setTargetAtTime(level,now,.003)
     source.start(now,elapsed%buffer.duration)
     this[key]={source,envelope,start:now-elapsed}
+  }
+
+  impact(speed) {
+    if (!this.enabled || this.paused || !this.ctx || !Number.isFinite(speed)) return
+    const force = Math.sqrt(Math.min(1,Math.max(0,speed/30)))
+    this.playCue('impactCue',this.impactBuffer,0,false,.28+.72*force,.89+.21*force)
   }
 
   // Render the long rupture only once a strike starts weakening the crust.
@@ -313,7 +352,7 @@ export class FlightAudio {
       this.spool = 0
       this.stopCue('emberCue')
       for (const bus of [this.drive, this.pad]) bus.gain.setTargetAtTime(1, now, 0.16)
-      for (const bus of [this.buffet, this.hiss, this.impact]) bus.gain.setTargetAtTime(0, now, 0.02)
+      for (const bus of [this.buffet, this.hiss, this.entryImpact]) bus.gain.setTargetAtTime(0, now, 0.02)
       return
     }
     this.entering = true
@@ -328,7 +367,7 @@ export class FlightAudio {
     this.rush.frequency.setTargetAtTime(620 + 1660 * flow * pulse + 970*wake, now, 0.045)
     this.hiss.gain.setTargetAtTime(0.31 * flow ** 2 * pulse + 0.26 * shock + .11*wake*pulse, now, 0.012)
     this.thump.frequency.setTargetAtTime(burnTime < 4.5 ? 122 : 37 + 85 * shock ** 2, now, 0.015)
-    this.impact.gain.setTargetAtTime(0.15 * shock, now, 0.01)
+    this.entryImpact.gain.setTargetAtTime(0.15 * shock, now, 0.01)
   }
 
   chord(time) {

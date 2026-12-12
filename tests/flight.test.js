@@ -217,3 +217,19 @@ test('reset restores the initial trajectory and keeps quaternion references vali
   near(f.distance, 0)
   near(f.update(1).distance, 7.66)
 })
+
+test('a satellite impact takes speed off the car and flight assist restores cruise',()=>{
+  const f=new Flight()
+  const cruise=f.speed
+  f.impact(18)
+  assert.ok(f.speed<cruise && f.speed>cruise*.7)
+  assert.equal(f.velocity.length(),f.speed)
+  assert.equal(f.impactTime,0)
+  f.update(0)
+  assert.equal(f.impactTime,0)
+  f.update(2)
+  assert.ok(Math.abs(f.speed-cruise)<.001)
+  assert.equal(f.altitude,420)
+  f.reset()
+  assert.equal(f.impulse,0)
+})

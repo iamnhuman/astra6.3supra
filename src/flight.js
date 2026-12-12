@@ -35,6 +35,8 @@ export class Flight {
   reset() {
     this.diving = this.entering = false
     this.burnTime = this.heat = this.breakup = 0
+    this.impactTime = 1
+    this.impulse = 0
     this.time = this.distance = 0
     this.altitude = 420
     this.speed = this._cruise = CRUISE
@@ -49,6 +51,15 @@ export class Flight {
 
   toggleDive() {
     if (!this.entering) this.diving = !this.diving
+  }
+
+  // The local impact knocks speed off immediately. The existing flight
+  // assist gradually restores the selected cruise velocity.
+  impact(relativeSpeed) {
+    this.impulse = clamp(relativeSpeed/15,0,1)
+    this.impactTime = 0
+    this.velocity.multiplyScalar(1-.23*this.impulse)
+    this.speed = this.velocity.length()
   }
 
   // Once below the entry boundary, drag takes over. Keep the sequence on the
@@ -72,6 +83,7 @@ export class Flight {
   // Positive axes mean right turn, nose up, right bank and acceleration.
   update(dt, controls = {}) {
     if (!Number.isFinite(dt) || dt <= 0) return this
+    this.impactTime += dt
     const level = Boolean(controls.stabilize)
     if (level || controls.pitch > 0 || controls.throttle < 0) this.diving = false
     const turn = level ? 0 : axis(controls.turn)

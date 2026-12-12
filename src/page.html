@@ -123,6 +123,7 @@
       <button class="primary" id="play">Продолжить полёт</button>
       <div class="menu">
         <button id="combatMode"><span>Установить лазеры</span><kbd>G</kbd></button>
+        <button id="intercept" aria-keyshortcuts="T"><span>Перехват спутников</span><kbd>T</kbd></button>
         <button id="dive"><span>Войти в атмосферу</span><kbd>B</kbd></button>
         <button data-open="controls">Управление</button>
         <button data-open="options">Выбор Supra и настройки</button>
@@ -162,8 +163,8 @@
       <div id="paints"></div>
       <div class="label">Участок орбиты</div>
       <div class="choices" id="places"><button>Япония<small>День</small></button><button>Италия<small>Закат</small></button><button>США<small>Ночь</small></button></div>
-      <div class="label">Разрешение</div>
-      <div class="choices" id="quality"><button>Авто</button><button>Эконом</button><button>Макс.</button></div>
+      <div class="label">Качество графики</div>
+      <div class="choices" id="quality" role="group" aria-label="Качество графики"><button>Авто</button><button>Эконом</button><button>Макс.</button><button>Ультра</button></div>
       <div class="menu">
         <button id="clean">Скрыть интерфейс <kbd>H</kbd></button>
         <button data-open="controls">Управление</button>
@@ -173,6 +174,7 @@
     <section id="controls" hidden>
       <h1>Управление</h1>
       <div id="keys"></div>
+      <p class="touch-detail">Для тарана направьте Supra на корпус спутника или солнечную панель. Чтобы увидеть следующую группу впереди, выберите «Перехват спутников» в меню паузы.</p>
       <p class="touch-detail">Левый джойстик меняет направление. Справа расположены стабилизация, форсаж и кнопки тяги. Ведите пальцем по экрану для обзора. Сведите два пальца, чтобы отдалить камеру, или выберите «Вся Земля» в меню камеры. Коснитесь значка прицела, затем ведите пальцем по цели. Для раскола удерживайте палец на одном месте до заполнения кольца. «Огонь» повторяет выстрел по прицелу.</p>
       <details>
         <summary>Геймпад</summary>

@@ -10,10 +10,13 @@ import { Optics } from './optics.js'
 import { Interface } from './interface.js'
 import { Motes } from './motes.js'
 import { Battle } from './battle.js'
+import { CloudPass } from './cloud-pass.js'
+import { Satellites } from './satellites.js'
 
 const $ = selector => document.querySelector(selector)
 const surface = $('#space')
-const fastStart = new URLSearchParams(location.search).has('lite')
+const params = new URLSearchParams(location.search)
+const fastStart = params.has('lite')
 const compact = matchMedia('(pointer:coarse)').matches || navigator.deviceMemory <= 4
 let failed = false
 function fail(err) {
@@ -81,35 +84,38 @@ async function run() {
   $('#status').textContent='Подготовка освещения'
   await new Promise(resolve=>requestAnimationFrame(resolve))
   const space = new Space(scene,renderer,maps,optics.hdr,small)
+  const clouds = new CloudPass(space.uniforms,optics.hdr,small)
   const garage = new Garage(scene,rig,flight,small,gltf?.scene,loader,car)
   const battle = new Battle(scene,space,small)
+  const satellites = new Satellites(scene,small)
   if (small) space.key.shadow.mapSize.setScalar(1024)
 
-  let quality = 0, scale = 1, aspect = 1
+  let quality = !fastStart && params.get('quality')==='ultra' ? 3 : 0
+  let scale = 1, aspect = 1
   let elapsed = 0, samples = 0, stable = 0
   function resize() {
     const w = Math.max(innerWidth,1), h = Math.max(innerHeight,1)
-    const budget = [small?1.4e6:3.15e6,1.12e6,6.4e6][quality]
-    const limit = [1.8,1,2.5][quality]
+    const budget = [small?1.4e6:3.15e6,1.12e6,6.4e6,8.3e6][quality]
+    const limit = [1.8,1,2.5,3][quality]
     const ratio = Math.min(Math.sqrt(budget/(w*h)),devicePixelRatio,limit)
     optics.resize(w,h,ratio*(quality===0 ? scale : 1))
+    clouds.resize(quality,optics.scene.width,optics.scene.height)
     aspect = w/h
     elapsed = samples = stable = 0
   }
   let needsUpdate = false
   const ui = new Interface({
-    surface,rig,garage,space,flight,battle,
+    surface,rig,garage,space,flight,battle,satellites,quality,
     redraw:()=>{ needsUpdate=true },
     setQuality:i=>{
       quality=i
-      space.weather.setQuality(i===2 && renderer.capabilities.maxTextureSize>=4096)
-      space.uniforms.fineDetail.value = i === 2 || (i === 0 && !small)
+      space.weather.setQuality(i>=2 && renderer.capabilities.maxTextureSize>=4096)
+      space.uniforms.fineDetail.value = i >= 2 || (i === 0 && !small)
       scale=1
       resize()
     },
   })
   window.addEventListener('resize',resize)
-  resize()
   const nudge = new Euler()
   function step(dt) {
     const { vehicle,entry } = garage.current
@@ -131,6 +137,12 @@ async function run() {
       body.rotateX(nudge.x)
       body.rotateY(nudge.y)
       body.rotateZ(nudge.z)
+      if (flight.impactTime<.58) {
+        const age = flight.impactTime
+        const kick = flight.impulse*Math.exp(-age*7)
+        body.rotateX(.089*kick*Math.sin(age*29))
+        body.rotateZ(-.14*kick*Math.sin(age*24))
+      }
       if(flight.entering) {
         const shake = flight.heat * (1-flight.breakup)
         body.rotateX(.013*shake*Math.sin(34*t))
@@ -138,6 +150,12 @@ async function run() {
       }
     }
     rig.update(dt,flight,body,aspect)
+    const impact = satellites.update(dt,flight,body,rig)
+    if (impact) {
+      flight.impact(impact.speed)
+      ui.audio.impact(impact.speed)
+      if (!ui.hidden) ui.message('Таран спутника · '+impact.count)
+    }
     optics.entry(flight,dt)
     space.update(flight,rig,aspect,dt)
     battle.update(dt,vehicle,rig,ui.input.held('KeyL'))
@@ -158,6 +176,7 @@ async function run() {
   await firstAvailable(renderer.compileAsync(scene,cam).catch(fail),5000)
   renderer.setRenderTarget(null)
   if (failed) return
+  clouds.draw(renderer)
   optics.draw(scene,cam,0)
   $('.progress i').style.width='100%'
   ui.start()
@@ -177,6 +196,7 @@ async function run() {
       needsUpdate=false
       step(dt)
       const streaks = rig.reduced || flight.diving || flight.entering ? 0 : flight.boost*(1-rig.globe)
+      clouds.draw(renderer)
       optics.draw(scene,cam,streaks,battle.background)
       if(quality===0 && dt>0) {
         elapsed+=dt
