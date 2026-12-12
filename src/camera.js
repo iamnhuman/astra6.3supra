@@ -111,7 +111,8 @@ export class Rig {
     const t = flight.time
     this.orbitTime += dt
     const a = this.orbitTime
-    const drift = m*(this.index === 0 ? .055*Math.sin(.21*t) : 0)
+    const sway = m*MathUtils.smoothstep(flight.speed,.04,1)
+    const drift = sway*(this.index === 0 ? .055*Math.sin(.21*t) : 0)
     const entry = flight.entering
     const globe = entry || view ? 0 : MathUtils.smoothstep(this.zoom,1.32,FULL_GLOBE)
     this.globe = damp(this.globe,globe,this.reduced ? 40 : 6,dt)
@@ -137,8 +138,8 @@ export class Rig {
       cam.fov = clamp((aspect < 1 ? 85 : 65)*this.distance + thrust*7,45,100)
     } else {
       const yaw = flight.yaw + this.azimuth + clamp(flight.slip*.043,-.27,.27)
-      const down = this.elevation + m*.009*Math.sin(t*.43)
-      const roll = this.cant + m*.014*Math.sin(t*.24)
+      const down = this.elevation + sway*.009*Math.sin(t*.43)
+      const roll = this.cant + sway*.014*Math.sin(t*.24)
       const follow = this.index === 1 ? 1 : .75
       // Orbit the vehicle in its local frame, damping pitch and roll separately.
       cam.quaternion.setFromEuler(angle.set(flight.pitch*follow,flight.yaw,flight.roll*.38))
@@ -185,6 +186,9 @@ export class Rig {
       cam.position.add(offset.lerp(body.position,align))
       cam.fov = radToDeg(fov)
     }
+    // Reserve close clipping for the dashboard. With the exterior camera
+    // the extra depth precision keeps distant antennae and panels stable.
+    cam.near = view ? .024 : .35
     cam.aspect = aspect
     cam.updateProjectionMatrix()
     cam.updateMatrixWorld()

@@ -1,7 +1,7 @@
 import {
   BoxGeometry, CylinderGeometry, DataTexture, Euler, Group, LatheGeometry, LinearFilter,
   LinearMipmapLinearFilter, Mesh, MeshStandardMaterial, Quaternion, SphereGeometry,
-  SRGBColorSpace, TorusGeometry, Vector2, Vector3,
+  SRGBColorSpace, Vector2, Vector3,
 } from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 
@@ -9,13 +9,13 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 // The left 3/4 is photovoltaic glass. Each row on the right is a solid
 // finish [sRGB, roughness, metalness, optional light colour].
 const finishes = {
-  alloy: [0xb9c7d6,.27,.76],
-  titanium: [0x52647a,.32,.72],
-  gold: [0xffad38,.30,.67],
-  copper: [0xc56d29,.34,.57],
-  ceramic: [0xe7ebed,.52,.18],
+  alloy: [0xb9c7d6,.46,.72],
+  titanium: [0x52647a,.48,.67],
+  gold: [0xffad38,.44,.65],
+  copper: [0xc56d29,.46,.57],
+  ceramic: [0xe7ebed,.60,.18],
   rubber: [0x111924,.67,.03],
-  lens: [0x123775,.09,.69,0x052453],
+  lens: [0x123775,.28,.62,0x052453],
   red: [0xd72a11,.19,.14,0xff2503],
   aqua: [0x12c7ff,.19,.14,0x17e1ff],
 }
@@ -25,6 +25,20 @@ const up = new Vector3(0,1,0)
 const sides = [-1,1]
 const prototypes = []
 let finish
+
+// Both faces of the solid leaf use the same photovoltaic tile. The narrow
+// sides sample plain alloy, so a grazing angle never squeezes a whole array
+// into a line. The same UVs work on the instanced, distant version.
+export function satelliteUV(g,skin) {
+  const {uv,normal} = g.attributes
+  const row = swatches.indexOf(skin==='solar' ? 'alloy' : skin)
+  for (let i=0;i<uv.count;i++) {
+    if (skin==='solar' && Math.abs(normal.getZ(i))>.99) {
+      uv.setXY(i,(.5+383*uv.getX(i))/512,(.5+511*uv.getY(i))/512)
+    } else uv.setXY(i,.875,(row+.5)/16)
+  }
+  return g
+}
 
 function satelliteFinish() {
   const albedo = new Uint8Array(512*512*4)
@@ -38,33 +52,32 @@ function satelliteFinish() {
   }
   for (let y=0;y<16;y++) for (let x=0;x<16;x++) {
     // A gutter prevents a bright lamp from leaking through the panel edge.
-    const [,rough,metal,light=0] = (x>=13 && rows[y]) || [0,.21,.42]
+    const [,rough,metal,light=0] = (x>=13 && rows[y]) || [0,.42,.38]
     const i = (y*16+x)*4
     surface.set([0,rough*255,metal*255,255],i)
     put(emission,i,light)
   }
-  // Clipped silicon corners, copper ribbons and fine silver collectors.
-  // Mipmaps average the fingers together as the satellite recedes.
+  // Frame and bus bar share the glass surface. A metallic plate behind
+  // the glass would punch through it in the depth buffer at flyby range.
   for (let y=0;y<512;y++) for (let x=0;x<512;x++) {
     const i = (y*512+x)*4
     if (x>=416) {
       put(albedo,i,rows[y>>5]?.[0] || 0)
       continue
     }
-    const u=x%32, v=y%32
-    const column=x>>5, row=y>>5
-    const sheen = Math.sin(53*column+17*row)+.6*Math.sin(.031*(x+y))
-    const corner = Math.min(u,31-u)+Math.min(v,31-v)<5
-    if (u===0 || v===0 || corner) put(albedo,i,0x15212d)
-    else if (u===1 || v===1) put(albedo,i,0x9daab9)
-    else if (u===9 || u===23) put(albedo,i,0xd1ac71)
-    else {
-      const trace = v%5===0 ? 23 : 0
-      albedo[i]   = 17+trace+5*sheen
-      albedo[i+1] = 52+trace+9*sheen
-      albedo[i+2] = 123+trace+20*sheen
-      albedo[i+3] = 255
-    }
+    const rim = Math.min(x,383-x,y,511-y)
+    if (x>=384) { put(albedo,i,0x283f79); continue }
+    if (rim<8 || Math.abs(y-255.5)<3) { put(albedo,i,0xa6b7cd); continue }
+    const col=(x-8)/46, row=(y-8)/49.6
+    const u=Math.abs(col-Math.round(col)), v=Math.abs(row-Math.round(row))
+    const sheen = Math.sin(53*Math.floor(col)+17*Math.floor(row))+.6*Math.sin(.031*(x+y))
+    const edge = Math.max(0,1-24*Math.min(u,v))
+    const wire = Math.max(0,1-34*Math.abs(u-.25))
+    const trace = 4*Math.cos(row*Math.PI*14)
+    albedo[i]   = 21+trace+4*sheen+73*edge+57*wire
+    albedo[i+1] = 54+trace+7*sheen+60*edge+37*wire
+    albedo[i+2] = 124+trace+13*sheen+16*edge-12*wire
+    albedo[i+3] = 255
   }
   function texture(data,size,srgb) {
     const map = new DataTexture(data,size,size)
@@ -73,7 +86,7 @@ function satelliteFinish() {
     if (size>16) {
       map.minFilter = LinearMipmapLinearFilter
       map.generateMipmaps = true
-      map.anisotropy = 4
+      map.anisotropy = 8
     }
     map.needsUpdate = true
     return map
@@ -86,7 +99,7 @@ function satelliteFinish() {
   })
 }
 
-// Creases in the thermal blanket change the reflected light as it rolls.
+// Creases in the thermal blanket change the reflected light with viewpoint.
 // Displace by position so the six faces stay joined at the seams.
 function blanket(width,height,depth) {
   const g = new BoxGeometry(width,height,depth,24,18,18)
@@ -95,7 +108,7 @@ function blanket(width,height,depth) {
     const x=pos.getX(i), y=pos.getY(i), z=pos.getZ(i)
     const fold = Math.sin(71*x-46*y+97*z)*Math.cos(24*y+31*z)
     const ripple = Math.sin(29*x+65*y-73*z)
-    const stretch = 1+.023*fold+.009*ripple
+    const stretch = 1+.014*fold+.006*ripple
     pos.setXYZ(i,x*stretch,y*stretch,z*stretch)
   }
   g.computeVertexNormals()
@@ -105,19 +118,16 @@ function blanket(width,height,depth) {
 function build(variant) {
   const parts = [], shapes = []
   function add(g,skin,x=0,y=0,z=0) {
-    const uv = g.attributes.uv
-    const row = swatches.indexOf(skin)
-    for (let i=0;i<uv.count;i++) {
-      if (skin==='solar') uv.setXY(i,.006+.738*uv.getX(i),uv.getY(i))
-      else uv.setXY(i,.875,(row+.5)/16)
-    }
-    shapes.push(g.translate(x,y,z))
+    shapes.push(satelliteUV(g,skin).translate(x,y,z))
   }
   function box(skin,w,h,d,x,y,z) {
     add(new BoxGeometry(w,h,d),skin,x,y,z)
   }
-  function barrel(skin,radius,length,x,y,z) {
-    add(new CylinderGeometry(radius,radius,length,32).rotateX(Math.PI/2),skin,x,y,z)
+  // A sequence of (radius, z) pairs describes the exposed surface. Adjacent
+  // finishes share their boundary instead of stacking capped cylinders.
+  function turned(skin,path,x=0,y=0,segments=32) {
+    const profile = path.map(([r,z])=>new Vector2(r,z))
+    add(new LatheGeometry(profile,segments).rotateX(Math.PI/2),skin,x,y)
   }
   function rod(skin,radius,from,to) {
     const a=new Vector3(...from), b=new Vector3(...to)
@@ -145,23 +155,25 @@ function build(variant) {
   // Bus, panel drive shafts, folded thermal sheets and corner stringers.
   const telescope = variant===1
   if (telescope) {
-    barrel('ceramic',.63,1.04,0,0,0)
+    turned('ceramic',[[.63,-.20],[.63,.20]])
     for (const s of sides) {
-      barrel('gold',.643,.16,0,0,s*.28)
-      barrel('titanium',.655,.055,0,0,s*.49)
+      const band = (skin,profile)=>turned(skin, s>0 ? profile : profile.reverse().map(([r,z])=>[r,-z]))
+      band('gold',[[.63,.20],[.654,.21],[.654,.35],[.63,.36]])
+      band('ceramic',[[.63,.36],[.63,.45]])
+      band('titanium',[[.63,.45],[.66,.46],[.66,.50],[.63,.52],[0,.52]])
     }
   } else {
     add(blanket(1.28,1.03,.95),'gold')
     for (const s of sides) {
       box('alloy',1.36,.065,1.03,0,s*.53,0)
-      for (const t of sides) box('alloy',.057,1.05,.057,.636*s,0,.47*t)
-      box('copper',.043,1.03,.995,s*.33,0,0)
+      for (const t of sides) box('alloy',.069,1.05,.074,.636*s,0,.48*t)
+      box('copper',.043,1.03,1.023,s*.33,0,0)
     }
   }
   for (const s of sides) {
     rod('alloy',.065,[.55*s,0,0],[1.03*s,0,0])
     rod('titanium',.135,[.63*s,0,0],[.78*s,0,0])
-    rod('gold',.082,[.82*s,0,0],[.89*s,0,0])
+    rod('gold',.098,[.82*s,0,0],[.89*s,0,0])
   }
   section('bus')
 
@@ -171,39 +183,42 @@ function build(variant) {
   for (let i=-4;i<=4;i++) box('alloy',.46,.019,.063,0,i*.061,-.846)
   for (const s of sides) for (const t of sides) {
     const x=s*.429,y=t*.316
-    add(new CylinderGeometry(.055,.104,.20,16).rotateX(Math.PI/2),'copper',x,y,-.853)
-    barrel('rubber',.086,.01,x,y,-.955)
+    turned('rubber',[[0,-.906],[.073,-.906]],x,y,16)
+    turned('copper',[[.073,-.906],[.082,-.953],[.104,-.953],[.055,-.753]],x,y,16)
   }
   section('rack')
 
-  // Dish surface, metal lip, tripod feed and horn. Two nested surfaces
-  // give the reflector a distinct graphite back when it tumbles.
+  // The support joins the back of the dish at a ring. There is no cap
+  // extending through the ceramic at the focus, even on the small dishes.
   function dish(side,r) {
-    const profile = Array.from({length:10},(_,i)=>{
-      const t=i/9
-      return new Vector2(t*r,.34*t*t*r)
+    const profile = Array.from({length:13},(_,i)=>{
+      const t=i/12
+      return [t*r,.34*t*t*r]
     })
-    barrel('titanium',.26*r,.24,0,0,-.108)
-    add(new LatheGeometry(profile,40).rotateX(Math.PI/2),'titanium',0,0,-.013)
-    add(new LatheGeometry(profile.reverse(),40).rotateX(Math.PI/2),'ceramic')
-    add(new TorusGeometry(r,.016,6,40),'alloy',0,0,.34*r)
+    const back = profile.slice(3).map(([radius,z])=>[radius,z-.041])
+    turned('titanium',[[0,-.33],[r*.25,-.33],...back],0,0,40)
+    turned('alloy',[[r,.34*r-.041],[r+.016,.34*r-.033],[r+.016,.34*r],[r,.34*r]],0,0,40)
+    turned('ceramic',profile.reverse(),0,0,40)
     for (let i=0;i<3;i++) {
       const a=2*Math.PI*i/3
       rod('titanium',.012,[.93*r*Math.sin(a),.93*r*Math.cos(a),.29*r],[0,0,.85*r])
     }
-    barrel('gold',.115*r,.21*r,0,0,.83*r)
-    barrel('rubber',.075*r,.02,0,0,.94*r)
+    turned('gold',[[0,.72*r],[.115*r,.72*r],[.115*r,.94*r],[.075*r,.94*r]])
+    turned('rubber',[[.075*r,.94*r],[0,.94*r]])
     section('reflector-'+side,side*.415,side ? .06 : .27,.712,-.35,side ? side*.46 : .17)
   }
   if (telescope) {
-    barrel('rubber',.535,.73,0,0,.864)
-    for (let i=0;i<6;i++) barrel('titanium',.565,.025,0,0,.56+i*.119)
-    barrel('alloy',.562,.064,0,0,1.228)
-    barrel('rubber',.507,.009,0,0,1.263)
-    add(new SphereGeometry(.423,32,14).scale(1,1,.25),'lens',0,0,1.241)
+    for (let i=0;i<6;i++) {
+      const z=.52+i*.112
+      turned('rubber',[[.535,z],[.535,z+.076]])
+      turned('titanium',[[.535,z+.076],[.57,z+.081],[.57,z+.107],[.535,z+.112]])
+    }
+    turned('alloy',[[.535,1.192],[.57,1.205],[.57,1.26],[.507,1.26]])
+    turned('rubber',[[.507,1.26],[.423,1.26]])
+    turned('lens',Array.from({length:9},(_,i)=>[.423*(1-i/8),1.26+.062*(1-(1-i/8)**2)]))
     for (const s of sides) for (const t of sides)
-      rod('titanium',.012,[s*.36,t*.36,1.259],[0,0,1.366])
-    barrel('gold',.108,.09,0,0,1.34)
+      rod('titanium',.012,[s*.36,t*.36,1.259],[0,0,1.414])
+    turned('gold',[[0,1.353],[.108,1.353],[.108,1.447],[0,1.447]])
     section('optics')
   } else if (variant===2) {
     for (const s of sides) dish(s,.412)
@@ -211,8 +226,8 @@ function build(variant) {
 
   for (const s of sides) {
     const y = (s===1 ? 1.43 : .99) + .14*variant
-    rod('alloy',.016,[.46*s,.48,0],[.61*s,y,0])
-    rod('titanium',.047,[.46*s,.48,0],[.49*s,.655,0])
+    rod('alloy',.016,[.49*s,.655,0],[.61*s,y,0])
+    rod('titanium',.047,[.46*s,.40,0],[.49*s,.665,0])
     beacon(s,.61*s,y,0)
     section('aerial-'+s)
   }
@@ -223,16 +238,14 @@ function build(variant) {
   const height = [1.41,.91,1.94][variant]
   for (const s of sides) for (let i=0;i<count;i++) {
     const x = s*(.96+width*(i+.5))
-    box('alloy',width-.029,height,.046,0,0,0)
-    box('solar',width-.094,height-.079,.053,0,0,0)
-    box('alloy',width-.03,.021,.061,0,0,0)
+    box('solar',width-.029,height,.058,0,0,0)
     for (const t of sides) {
-      box('titanium',.091,.072,.083,-s*width*.5,t*height*.34,0)
+      box('titanium',.091,.072,.122,-s*width*.5,t*height*.34,0)
       if (i===count-1) {
-        box('gold',.083,.12,.062,s*(width*.5-.055),t*(height*.5-.065),0)
+        box('gold',.087,.12,.12,s*(width*.5-.055),t*(height*.5-.065),0)
       }
     }
-    if (i===count-1) beacon(s,s*(width*.5-.049),height*.5-.062,.03)
+    if (i===count-1) beacon(s,s*(width*.5-.055),height*.5-.065,.082)
     section('wing-'+s+'-'+i,x,0,0,[.12,-.31,.22][variant])
   }
   return parts

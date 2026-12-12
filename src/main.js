@@ -1,5 +1,5 @@
 import {
-  Euler, PCFShadowMap, PerspectiveCamera, Scene, WebGLRenderer,
+  Euler, MathUtils, PCFShadowMap, PerspectiveCamera, Scene, WebGLRenderer,
 } from 'three'
 import { ModelLoader, firstAvailable } from './models.js'
 import { Flight } from './flight.js'
@@ -120,7 +120,7 @@ async function run() {
   function step(dt) {
     const { vehicle,entry } = garage.current
     const body = vehicle.body
-    const controls = ui.input.read()
+    const controls = satellites.guide(flight,ui.input.read())
     const entering = flight.entering
     flight.update(dt,controls)
     if(!entering && flight.entering) ui.entryView()
@@ -132,8 +132,9 @@ async function run() {
     body.quaternion.copy(flight.rotation)
     const t = flight.time
     if(!rig.reduced) {
-      body.position.y = Math.sin(t*.83)*.035
-      nudge.set(.018*Math.sin(t*.63),.011*Math.sin(t*.44),.034*Math.cos(t*.62))
+      const sway = MathUtils.smoothstep(flight.speed,.04,1)
+      body.position.y = sway*Math.sin(t*.83)*.035
+      nudge.set(sway*.018*Math.sin(t*.63),sway*.011*Math.sin(t*.44),sway*.034*Math.cos(t*.62))
       body.rotateX(nudge.x)
       body.rotateY(nudge.y)
       body.rotateZ(nudge.z)

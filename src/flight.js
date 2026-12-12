@@ -25,6 +25,7 @@ export class Flight {
     this.rotation = new Quaternion()
     this.worldRotation = new Quaternion()
     this.velocity = new Vector3()
+    this.displacement = new Vector3()
     this._angles = new Euler(0, 0, 0, 'YXZ')
     this._target = new Vector3()
     this._axis = new Vector3()
@@ -44,6 +45,7 @@ export class Flight {
     this._yawSpeed = this._pitchSpeed = 0
     this.slip = this.boost = this.thrust = 0
     this.velocity.set(0, 0, -CRUISE)
+    this.displacement.set(0,0,0)
     this.rotation.identity()
     this.worldRotation.identity()
     return this
@@ -138,7 +140,11 @@ export class Flight {
       const dy = (y + this.velocity.y) * h / 2
       const dz = (z + this.velocity.z) * h / 2
       this.distance += Math.hypot(dx, dy, dz)
-      this.altitude = Math.min(this.altitude + dy, MAX_ALT)
+      const altitude = Math.min(this.altitude + dy, MAX_ALT)
+      this.displacement.x += dx
+      this.displacement.y += altitude-this.altitude
+      this.displacement.z += dz
+      this.altitude = altitude
       if (!this.entering && this.altitude <= ENTRY_ALTITUDE && dy < 0) {
         this.entering = true
         this.diving = false

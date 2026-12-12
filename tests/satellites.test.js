@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Group, PerspectiveCamera, Scene, Vector3 } from 'three'
+import { Group, Matrix4, PerspectiveCamera, Quaternion, Scene, Vector3 } from 'three'
 import { Flight } from '../src/flight.js'
 import { Rig } from '../src/camera.js'
 import { Satellites } from '../src/satellites.js'
@@ -15,63 +15,122 @@ function setup(view=0,aspect=16/9,reduced=false) {
   else delete globalThis.matchMedia
   rig.select(view,true)
   const system = new Satellites(scene,aspect<1)
-  function step(dt,controls) {
-    flight.update(dt,controls)
+  function step(dt,controls={}) {
+    flight.update(dt,system.guide(flight,controls))
     car.quaternion.copy(flight.rotation)
     rig.update(dt,flight,car,aspect)
-    return system.update(dt,flight,car,rig)
+    const hit = system.update(dt,flight,car,rig)
+    if (hit) flight.impact(hit.speed)
+    return hit
   }
   step(0)
-  return {system,scene,flight,car,rig,camera,step,first:system.fleet[0]}
+  return {system,scene,flight,car,rig,camera,step,field:system.field}
 }
 
-test('opening pass stays in view from desktop and mobile orbit or chase cameras',()=>{
-  for (const view of [0,1]) for (const aspect of [16/9,1,390/844]) {
-    const {step,first,camera,flight,system} = setup(view,aspect)
-    for (let i=0;i<90;i++) {
-      const p = first.group.position.clone().project(camera)
-      assert.ok(Math.abs(p.x)<.85 && Math.abs(p.y)<.85 && Math.abs(p.z)<1)
-      if (i%30===0) {
-        for (const sat of system.fleet.slice(0,3)) {
-          for (const {mesh} of sat.parts) {
-            if (!mesh.name.startsWith('wing')) continue
-            const eye = camera.position.clone().sub(mesh.getWorldPosition(new Vector3())).normalize()
-            assert.ok(eye.dot(mesh.getWorldDirection(new Vector3()))>.75)
-          }
-        }
-      }
-      assert.equal(step(1/30),null)
+// Read the transforms submitted for drawing, not just the station database.
+function instances(field) {
+  const matrices=[]
+  for (const {close,far} of field.types) for (const batch of [close,far]) {
+    if (!batch.visible) continue
+    for (let i=0;i<batch.count;i++) {
+      const m=new Matrix4()
+      batch.getMatrixAt(i,m)
+      matrices.push(m)
     }
+  }
+  return matrices
+}
+
+test('the initial orbit and chase views contain a dense instanced field in both orientations',()=>{
+  for (const view of [0,1]) for (const aspect of [16/9,1,390/844]) {
+    const {field,camera,scene,step,flight} = setup(view,aspect)
+    const visible=instances(field).filter(m=>{
+      const p=new Vector3().setFromMatrixPosition(m)
+      if (p.distanceTo(camera.position)>165) return false
+      p.project(camera)
+      return Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))<1
+    })
+    assert.ok(visible.length>=(aspect>1?20:aspect===1?10:6))
+    assert.equal(scene.children.filter(o=>o.isInstancedMesh).length,6)
     let event
-    for (let i=0;i<30&&!event;i++) event=step(1/30)
+    for (let i=0;i<120&&!event;i++) event=step(1/30)
     assert.equal(event.count,1)
     assert.ok(event.speed>=7)
     assert.ok(flight.time>3.5 && flight.time<3.9)
-    assert.equal(first.broken,true)
+    assert.ok(field.removed.has('relay'))
   }
 })
 
-test('braking and steering avoid a pass, with no homing or teleporting',()=>{
+test('no autonomous drift, scaling or spin during a pass, full stop or camera change',()=>{
+  const {system,field,flight,rig,step,camera}=setup()
+  const scope=field.sites.find(s=>s.id==='scope')
+  const expected=new Matrix4().makeRotationFromQuaternion(scope.pose).setPosition(scope.anchor)
+  function verify() {
+    const world=instances(field).map(m=>{
+      const p=new Vector3().setFromMatrixPosition(m).add(system.origin)
+      return m.setPosition(p)
+    })
+    assert.ok(world.some(m=>m.elements.every((v,i)=>Math.abs(v-expected.elements[i])<1e-5)))
+  }
+  verify()
+  for (let i=0;i<8;i++) {step(.05);verify()}
+  for (let i=0;i<80;i++) step(.1,{throttle:-1})
+  assert.ok(flight.speed<1e-8)
+  verify()
+  const fixed=instances(field), eye=camera.matrixWorld.clone()
+  for (let i=0;i<100;i++) step(.1)
+  assert.deepEqual(instances(field),fixed)
+  assert.ok(eye.elements.every((v,i)=>Math.abs(v-camera.matrixWorld.elements[i])<1e-8))
+  rig.select(3,true)
+  step(0)
+  assert.equal(camera.near,.024)
+  rig.select(0,true)
+  step(0)
+  assert.ok(camera.near>=.3)
+  verify()
+  assert.equal(system.count,0)
+})
+
+test('the same coordinates and orientations return after a U-turn, except for wrecks',()=>{
+  const {field,flight,system,step}=setup(1)
+  const start=field.sites.map(s=>[s.id,s.anchor.clone(),s.pose.clone()])
+  for(let i=0;i<50;i++) step(.1)
+  assert.ok(field.removed.has('relay'))
+  flight.displacement.set(180,400,-890)
+  step(0)
+  assert.notEqual(field.grid.z,0)
+  flight.displacement.set(0,0,0)
+  step(0)
+  assert.ok(system.origin.length()<1e-9)
+  assert.deepEqual(field.sites.map(s=>[s.id,s.anchor,s.pose]),start)
+  assert.ok(!instances(field).some(m=>Math.abs(m.elements[14]+48)<1e-5))
+  system.reset()
+  step(0)
+  assert.ok(instances(field).some(m=>Math.abs(m.elements[14]+48)<1e-5))
+})
+
+test('braking and steering avoid the first station without moving the target',()=>{
   for (const input of [{throttle:-1},{pitch:1},{turn:1}]) {
-    const {first,step,system} = setup()
-    const velocity = first.velocity.clone()
-    for (let i=0;i<240;i++) {
-      assert.equal(step(1/60,input),null)
-      assert.ok(first.velocity.equals(velocity))
-    }
-    assert.equal(system.count,0)
+    const {field,step,system}=setup()
+    const relay=field.sites.find(s=>s.id==='relay')
+    const anchor=relay.anchor.clone()
+    system.intercept({rotation:new Quaternion(),altitude:420})
+    for (let i=0;i<240;i++) step(1/60,input)
+    assert.ok(relay.anchor.equals(anchor))
+    assert.equal(system.target,null)
+    assert.ok(!field.removed.has('relay'))
   }
 })
 
 test('boost closes the gap sooner and striking the same wreck cannot score twice',()=>{
-  const {system,step,flight,first} = setup(1)
-  const slots = [...system.fleet]
+  const {system,step,flight,field} = setup(1)
   let hit
   while (!hit && flight.time<3) hit=step(1/60,{boost:true})
   assert.equal(hit.count,1)
   assert.ok(hit.speed>18 && flight.time<2)
   assert.ok(system.sparks.lines.visible && system.sparks.flash.visible)
-  const [part,wing] = [first.parts[0],first.parts.at(-1)]
+  const first=system.wrecks[0]
+  const [part,wing]=[first.parts[0],first.parts.at(-1)]
   const initialSpin = wing.mesh.quaternion.clone()
   const initialDelta = part.mesh.position.clone().sub(wing.mesh.position)
   const initialAge = first.age
@@ -84,55 +143,63 @@ test('boost closes the gap sooner and striking the same wreck cannot score twice
   for (let i=0;i<54;i++) assert.equal(step(1/60),null)
   assert.ok(!system.sparks.lines.visible && !system.sparks.flash.visible)
   for (let i=0;i<300;i++) step(1/30)
-  assert.ok(system.next>4)
-  assert.ok(slots.every((slot,i)=>slot===system.fleet[i]))
+  assert.ok(!first.group.visible)
+  assert.ok(field.removed.has('relay'))
+  assert.equal(system.count,field.removed.size)
 })
 
 test('a thin wing can cross the whole car in one frame, a pass outside its tip misses',()=>{
   for (const [x,hit] of [[3.85,true],[4.55,false]]) {
-    const {system,flight,car,rig,first} = setup(1,16/9,true)
-    first.group.quaternion.identity()
-    first.group.position.set(x,2.4,0)
-    flight.velocity.set(0,30,0)
-    const event = system.update(.1,flight,car,rig)
+    const {system,flight,car,rig,field}=setup(1,16/9,true)
+    field.sites=[{id:'panel',variant:0,pose:new Quaternion(),anchor:new Vector3(x,2.4,0)}]
+    flight.displacement.set(0,3,0)
+    const event=system.update(.1,flight,car,rig)
     assert.equal(Boolean(event),hit)
-    assert.equal(first.broken,hit)
+    assert.equal(field.removed.has('panel'),hit)
     assert.equal(system.sparks.lines.visible,false)
   }
 })
 
-test('summoning cycles through three leads, restores pivots and preserves the score until entry',()=>{
-  const {system,step,flight,rig} = setup()
+test('T steers to existing stations, preserves the field and releases after contact',()=>{
+  for (const dt of [.1,1/60]) {
+    const {system,step,flight,field}=setup(1)
+    for (let i=1;i<=5;i++) {
+      const sites=field.sites.slice()
+      assert.ok(system.intercept(flight))
+      const target=system.target
+      assert.ok(sites.includes(target))
+      assert.deepEqual(sites,field.sites)
+      const anchor=target.anchor.clone()
+      for (let j=0;j<10/dt && system.count<i;j++) step(dt)
+      assert.equal(system.count,i)
+      assert.equal(system.target,null)
+      assert.ok(target.anchor.equals(anchor))
+      assert.ok(field.removed.has(target.id))
+    }
+  }
+})
+
+test('cancelling a dive keeps damage and score, re-entry resets the field and score',()=>{
+  const {system,step,flight,field}=setup()
   for (let i=0;i<240;i++) step(1/60)
   assert.equal(system.count,1)
-  rig.select(1,true)
-  for (let i=1;i<=3;i++) {
-    system.summon()
-    step(0)
-    assert.equal(system.count,i)
-    const lead = system.fleet[i%3]
-    assert.ok(!lead.broken && lead.group.visible)
-    assert.ok(lead.parts.every(p=>p.mesh.position.equals(p.pivot) && p.mesh.quaternion.equals(p.attitude)))
-    assert.ok(lead.group.position.distanceTo(new Vector3(0,.16,-48))<1e-6)
-    for (let j=0;j<240;j++) step(1/60)
-    assert.ok(lead.broken)
-  }
-  assert.equal(system.count,4)
   flight.toggleDive()
   step(.1)
-  assert.ok(system.fleet.every(s=>!s.group.visible))
+  assert.equal(instances(field).length,0)
   flight.toggleDive()
   step(.1)
-  assert.equal(system.count,4)
+  assert.equal(system.count,1)
+  assert.ok(field.removed.has('relay'))
   flight.altitude=120.1
   flight.toggleDive()
   for(let i=0;i<10 && !flight.entering;i++) step(.1)
   assert.ok(flight.entering)
   assert.equal(system.count,0)
-  assert.ok(system.fleet.every(s=>!s.group.visible))
+  assert.equal(instances(field).length,0)
   assert.ok(!system.sparks.lines.visible && !system.sparks.flash.visible)
   for (let i=0;i<75 && flight.entering;i++) step(.1)
   assert.ok(!flight.entering)
   assert.equal(system.count,0)
-  assert.equal(system.fleet.filter(s=>s.group.visible).length,3)
+  assert.equal(field.removed.size,0)
+  assert.ok(instances(field).length>20)
 })

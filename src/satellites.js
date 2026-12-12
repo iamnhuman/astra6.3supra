@@ -1,8 +1,10 @@
 import {
   AdditiveBlending, BufferAttribute, BufferGeometry, DataTexture, DynamicDrawUsage,
-  Euler, LineBasicMaterial, LineSegments, MathUtils, Quaternion, Sprite, SpriteMaterial, Vector3,
+  LineBasicMaterial, LineSegments, MathUtils, Quaternion, Sprite, SpriteMaterial, Vector3,
 } from 'three'
 import { createSatellite } from './satellite-model.js'
+import { SatelliteField } from './satellite-field.js'
+import { ENTRY_ALTITUDE } from './flight.js'
 
 // The orbit is measured in kilometres, but the local foreground uses metres.
 // Compress relative travel to leave a few seconds to line up or dodge a pass.
@@ -15,7 +17,7 @@ const axes = () => [new Vector3(),new Vector3(),new Vector3()]
 const carAxes = axes(), partAxes = axes(), cross = new Vector3()
 const centre = new Vector3(), separation = new Vector3(), relative = new Vector3()
 const attitude = new Quaternion(), orientation = new Quaternion()
-const point = new Vector3(), offset = new Vector3(), angle = new Euler()
+const point = new Vector3(), offset = new Vector3(), forward = new Vector3()
 
 function basis(vectors,q) {
   vectors[0].set(1,0,0).applyQuaternion(q)
@@ -50,17 +52,15 @@ function sweep(delta,travel,car,piece) {
   return enter
 }
 
-function collision(sat,body,travel,previous) {
-  // Reject distant passes before evaluating any of the detachable parts.
-  const root = sat.group
-  if (root.position.distanceTo(body.position)>8+travel.length()) return Infinity
+function collision(site,model,body,position,travel,previous) {
   attitude.copy(previous).slerp(body.quaternion,.5)
   basis(carAxes,attitude)
   let first = Infinity
-  for (const {mesh,half} of sat.parts) {
-    orientation.multiplyQuaternions(root.quaternion,mesh.quaternion)
+  for (const mesh of model.children) {
+    const half = mesh.userData.hitBox
+    orientation.multiplyQuaternions(site.pose,mesh.quaternion)
     basis(partAxes,orientation)
-    centre.copy(mesh.position).applyQuaternion(root.quaternion).add(root.position)
+    centre.copy(mesh.position).applyQuaternion(site.pose).add(position)
     for (const box of hull) {
       separation.copy(box.offset).applyQuaternion(attitude).add(body.position)
       separation.subVectors(centre,separation)
@@ -77,62 +77,30 @@ function collision(sat,body,travel,previous) {
   return first
 }
 
-function satellite(scene,variant) {
+function wreck(scene,variant) {
   const group = createSatellite(variant)
   const parts = group.children.map(mesh=>({
-    mesh,half:mesh.userData.hitBox,
+    mesh,
     pivot:mesh.position.clone(),attitude:mesh.quaternion.clone(),
     velocity:new Vector3(),spin:new Vector3(),
   }))
   scene.add(group)
   group.visible = false
-  return {group,parts,velocity:new Vector3(),broken:false}
+  return {group,parts,variant}
 }
 
-function launch(sat,flight,rig,index,immediate) {
+function shatter(sat,site,position,relativeVelocity) {
   const {group,parts} = sat
-  // Set inertial trajectories only once. A broad crossing is visible from
-  // the starting three-quarter view. A chase pass comes straight ahead.
-  const direct = index%4===0
-  const side = index%2 ? 1 : -1
-  const distance = index===0 ? 48 : index===1 ? 63 : 74
-  const crossing = rig.index===0 && flight.speed>1
-  const portrait = rig.camera.aspect<1
-  const slope = !crossing ? 0 : direct ? (portrait ? 1.16 : .86) :
-    side>0 ? (portrait ? 1.25 : .99) : 1.46
-  const incline = !crossing || direct ? 0 : side>0 ? .39 : .11
-  const miss = direct ? 0 : side*(5.2*Math.hypot(1,slope)+Math.random()*2.4)
-  const lift = direct ? .16 : 2.8*Math.random()-1.4
-  group.position.set(miss-distance*slope,lift-distance*incline,-distance).applyQuaternion(flight.rotation)
-  sat.velocity.set(slope,incline,0).multiplyScalar(flight.speed*LOCAL_RATE)
-  if (!crossing && !direct) sat.velocity.set(0,.12*side,.38*side)
-  sat.velocity.applyQuaternion(flight.rotation)
-  sat.rollRate = side*(.03+.016*(index%3))
-  group.quaternion.copy(flight.rotation).multiply(orientation.setFromEuler(
-    angle.set(.13*Math.cos(index),Math.atan(slope)+.13,side*(.18+.18*Math.sin(index*4)))
-  ))
-  for (const part of parts) {
-    part.mesh.position.copy(part.pivot)
-    part.mesh.quaternion.copy(part.attitude)
-    part.mesh.scale.setScalar(1)
-  }
-  sat.broken = false
-  sat.age = immediate ? 1 : 0
-  group.scale.setScalar(immediate ? 1 : .01)
+  group.position.copy(position)
   group.visible = true
-}
-
-function shatter(sat,relativeVelocity) {
-  const {group} = sat
-  sat.broken = true
   sat.age = 0
   const kick = Math.min(12,relativeVelocity.length()*.35)
-  // Bake the assembly orientation into the individual pivots. Fragments
-  // retain the original orbital drift plus angular and translational impulse.
-  for (const part of sat.parts) {
-    const {mesh,velocity,spin} = part
-    mesh.position.applyQuaternion(group.quaternion)
-    mesh.quaternion.premultiply(group.quaternion)
+  // Give each intact section its own pivot and impulse only at contact.
+  for (const part of parts) {
+    const {mesh,pivot,attitude,velocity,spin}=part
+    mesh.position.copy(pivot).applyQuaternion(site.pose)
+    mesh.quaternion.multiplyQuaternions(site.pose,attitude)
+    mesh.scale.setScalar(1)
     offset.copy(mesh.position).add(group.position).sub(point)
     const transfer = 1/(1+.32*offset.length())
     velocity.randomDirection().multiplyScalar(.8+Math.random()*2)
@@ -141,7 +109,6 @@ function shatter(sat,relativeVelocity) {
     spin.randomDirection().multiplyScalar(1.7+Math.random()*5+kick*.25)
     part.life = 2.7+Math.random()*1.6
   }
-  group.quaternion.identity()
 }
 
 function fragments(sat,dt) {
@@ -185,9 +152,9 @@ class Sparks {
     scene.add(this.lines,this.flash)
   }
 
-  burst(location,drift,relativeVelocity) {
+  burst(location,relativeVelocity) {
     this.lines.position.copy(location)
-    this.velocity.copy(drift).addScaledVector(relativeVelocity,-.44)
+    this.velocity.copy(relativeVelocity).multiplyScalar(-.44)
     this.age = 0
     this.lines.visible = true
     for (const ray of this.rays) {
@@ -223,88 +190,131 @@ class Sparks {
 
 export class Satellites {
   constructor(scene,small=false) {
-    this.fleet = [0,1,2,0].map(variant=>satellite(scene,variant))
+    this.scene = scene
+    this.field = new SatelliteField(scene,small)
+    this.wrecks = []
     this.sparks = new Sparks(scene,small)
     this.previous = new Quaternion()
+    this.origin = new Vector3()
+    this.destination = new Vector3()
     this.travel = new Vector3()
+    this.impactVelocity = new Vector3()
     this.reset()
   }
 
   reset() {
     this.count = this.lastTime = 0
-    this.lead = 0
+    this.origin.set(0,0,0)
+    this.field.removed.clear()
+    this.field.populate(this.origin)
     this.hide()
   }
 
   hide() {
-    this.pending = true
+    this.target = null
     this.sparks.lines.visible = this.sparks.flash.visible = false
-    for (const sat of this.fleet) sat.group.visible = false
+    for (const sat of this.wrecks) sat.group.visible = false
+    this.field.hide()
   }
 
-  summon() {
-    this.lead = (this.lead+1)%3
-    this.pending = true
+  // Pick an existing object along the current heading. A camera switch
+  // never teleports a station or restores one the driver already hit.
+  intercept(flight) {
+    forward.set(0,0,-1).applyQuaternion(flight.rotation)
+    this.target = null
+    let best = Infinity
+    for (const s of this.field.sites) {
+      relative.subVectors(s.anchor,this.origin)
+      const distance = relative.length()
+      if (distance<22 || distance>145 || this.field.removed.has(s.id)) continue
+      const altitude = flight.altitude+relative.y/LOCAL_RATE
+      if (altitude<=ENTRY_ALTITUDE || altitude>2000) continue
+      const cosine = relative.dot(forward)/distance
+      if (cosine<.5) continue
+      const score = 142*Math.acos(Math.min(1,cosine))+.61*Math.abs(distance-48)
+      if (score<best) {
+        best=score
+        this.target=s
+      }
+    }
+    return Boolean(this.target)
+  }
+
+  // T is an explicit approach assist. Thrust and boost stay manual, and any
+  // steering, braking or stabilisation immediately releases the approach.
+  guide(flight,controls) {
+    if (!this.target) return controls
+    if (flight.diving || flight.entering || controls.stabilize || controls.throttle<0 ||
+        controls.turn || controls.roll || controls.pitch) {
+      this.target=null
+      return controls
+    }
+    if (flight.speed<.1) return controls
+    relative.subVectors(this.target.anchor,this.origin)
+    forward.set(0,0,-1).applyQuaternion(flight.rotation)
+    if (relative.dot(forward)<0) {
+      this.target=null
+      return controls
+    }
+    const lead = Math.min(.19*LOCAL_RATE,.42*relative.length()/flight.speed)
+    relative.addScaledVector(flight.velocity,-lead)
+    const yaw = Math.atan2(-relative.x,-relative.z)-flight.yaw
+    const pitch = Math.atan2(relative.y,Math.hypot(relative.x,relative.z))-flight.pitch
+    return {...controls, turn:MathUtils.clamp(-2.1*Math.sin(yaw),-1,1),
+      pitch:MathUtils.clamp(3.15*pitch,-1,1)}
   }
 
   update(dt,flight,body,rig) {
-    if (flight.time<this.lastTime || flight.entering) this.reset()
-    if (flight.entering) return null
+    if (flight.time<this.lastTime) this.reset()
     this.lastTime = flight.time
-    if (flight.diving) {
+    // All world coordinates stay fixed. The local renderer holds the car
+    // near zero, so subtract its integrated translation exactly once.
+    const destination = this.destination.copy(flight.displacement).multiplyScalar(LOCAL_RATE)
+    const travel = this.travel.subVectors(destination,this.origin)
+    if (flight.diving || flight.entering) {
+      if (flight.entering) this.count=0
+      this.origin.copy(destination)
       this.hide()
       return null
     }
-    if (this.pending) {
-      this.pending = false
-      this.next = 3
-      this.remaining = 54
-      this.previous.copy(body.quaternion)
-      for (let i=0;i<3;i++) launch(this.fleet[(this.lead+i)%3],flight,rig,i,true)
-      this.fleet[3].group.visible = false
-    }
-    if (!(dt>0)) return null
-    const travel = this.travel.copy(flight.velocity).multiplyScalar(LOCAL_RATE*dt)
-    this.sparks.update(dt,travel)
-    this.remaining -= travel.length()
+
+    this.field.populate(destination)
     let hit = null
-    for (const sat of this.fleet) {
-      const {group,velocity} = sat
-      if (!group.visible) continue
-      relative.copy(velocity).multiplyScalar(dt).sub(travel)
-      if (sat.broken) {
-        group.position.add(relative)
+    if (dt>0) {
+      this.sparks.update(dt,travel)
+      for (const sat of this.wrecks) if (sat.group.visible) {
+        sat.group.position.sub(travel)
         fragments(sat,dt)
-        continue
       }
-      sat.age += dt
-      if (!rig.reduced) group.rotateZ(sat.rollRate*dt)
-      group.scale.setScalar(MathUtils.smoothstep(sat.age,0,.7))
-      const t = collision(sat,body,relative,this.previous)
-      if (t<=1) {
-        group.position.addScaledVector(relative,t)
-        const impact = relative.multiplyScalar(1/dt)
-        shatter(sat,impact)
+      const range = (8+travel.length())**2
+      const motion = forward.copy(travel).negate()
+      for (const s of this.field.sites) {
+        relative.subVectors(s.anchor,this.origin)
+        if (relative.lengthSq()>range || this.field.removed.has(s.id)) continue
+        const model = this.field.types[s.variant].body
+        const t = collision(s,model,body,relative,motion,this.previous)
+        if (t>1) continue
+        this.field.removed.add(s.id)
+        this.target = null
+        let sat = this.wrecks.find(w=>w.variant===s.variant && !w.group.visible)
+        if (!sat) {
+          sat = wreck(this.scene,s.variant)
+          this.wrecks.push(sat)
+        }
+        const impact = this.impactVelocity.copy(motion).multiplyScalar(1/dt)
+        shatter(sat,s,relative.addScaledVector(motion,t),impact)
         hit = {speed:impact.length()/LOCAL_RATE,count:++this.count}
         if (!rig.reduced) {
-          this.sparks.burst(point,velocity,impact)
+          this.sparks.burst(point,impact)
           this.sparks.update(dt*(1-t),offset.copy(travel).multiplyScalar(1-t))
         }
-        group.position.addScaledVector(impact,dt*(1-t))
+        sat.group.position.addScaledVector(motion,1-t)
         fragments(sat,dt*(1-t))
-      } else {
-        group.position.add(relative)
-        if (group.position.lengthSq()>145**2) group.visible = false
       }
     }
     this.previous.copy(body.quaternion)
-    if (this.remaining<=0) {
-      const free = this.fleet.find(s=>!s.group.visible)
-      if (free) {
-        launch(free,flight,rig,this.next++,false)
-        this.remaining = 42+Math.random()*32
-      }
-    }
+    this.origin.copy(destination)
+    this.field.draw(this.origin,rig.camera)
     return hit
   }
 }
